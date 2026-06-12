@@ -618,26 +618,103 @@ private note
       expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
     });
 
-    test('fixture corpus preserves source while exposing normalized output', () {
-      final markdown = File(
-        'packages/block_editor/test/markdown/fixtures/source_fidelity_fixture.md',
-      ).readAsStringSync();
+    test('callout body keeps inline formatting through encode', () {
+      const markdown = '''
+> [!note] Heads up
+> This has **bold**, *italic*, `code`, and a [link](https://example.com).
+''';
 
-      final report = BlockMarkdownCodec.inspect(markdown);
+      final document = BlockMarkdownCodec.decode(markdown);
+      final callout = document.blocks.single;
+      expect(callout.type, BlockTypes.callout);
 
-      expect(report.roundTripsExactly, isTrue);
-      expect(report.hasWarnings, isFalse);
-      expect(report.sourceBackedBlockCount, greaterThan(10));
-      expect(report.preservedSourceBlockCount, report.sourceBackedBlockCount);
-      expect(report.changedSourceBlockCount, 0);
-      expect(report.rawMarkdownKinds, containsPair('html', 1));
-      expect(report.rawMarkdownKinds, containsPair('referenceDefinition', 1));
-      expect(report.rawMarkdownKinds, containsPair('footnoteDefinition', 1));
-      expect(report.normalizedRoundTripsExactly, isFalse);
-      expect(
-        report.issues.map((issue) => issue.kind),
-        contains(BlockMarkdownFidelityIssueKind.sourcePreserved),
-      );
+      // Re-encode from the model (the path taken once a block is edited),
+      // not from preserved source bytes.
+      final encoded = BlockMarkdownCodec.encodeNormalized(document);
+      expect(encoded, contains('**bold**'));
+      expect(encoded, contains('*italic*'));
+      expect(encoded, contains('`code`'));
+      expect(encoded, contains('[link](https://example.com)'));
     });
+
+    test('normalized encode is a decode fixpoint for adjacent paragraphs', () {
+      final document = BlockDocument([
+        BlockNode(
+          type: BlockTypes.paragraph,
+          delta: TextDelta.fromPlainText('First paragraph.'),
+        ),
+        BlockNode(
+          type: BlockTypes.paragraph,
+          delta: TextDelta.fromPlainText('Second paragraph.'),
+        ),
+      ]);
+
+      final encoded = BlockMarkdownCodec.encodeNormalized(document);
+      final reparsed = BlockMarkdownCodec.decode(encoded);
+
+      expect(reparsed.blocks, hasLength(2));
+      expect(reparsed.blocks[0].delta?.plainText, 'First paragraph.');
+      expect(reparsed.blocks[1].delta?.plainText, 'Second paragraph.');
+    });
+
+    test('normalized encode keeps paragraph hard breaks through decode', () {
+      final document = BlockDocument([
+        BlockNode(
+          type: BlockTypes.paragraph,
+          delta: TextDelta.fromPlainText('line one\nline two'),
+        ),
+      ]);
+
+      final encoded = BlockMarkdownCodec.encodeNormalized(document);
+      final reparsed = BlockMarkdownCodec.decode(encoded);
+
+      expect(reparsed.blocks.single.delta?.plainText, 'line one\nline two');
+    });
+
+    test('normalized encode separates a callout from a following quote', () {
+      final document = BlockDocument([
+        BlockNode(
+          type: BlockTypes.callout,
+          attributes: {'variant': 'note'},
+          delta: TextDelta.fromPlainText('Callout body.'),
+        ),
+        BlockNode(
+          type: BlockTypes.quote,
+          delta: TextDelta.fromPlainText('Quoted line.'),
+        ),
+      ]);
+
+      final encoded = BlockMarkdownCodec.encodeNormalized(document);
+      final reparsed = BlockMarkdownCodec.decode(encoded);
+
+      expect(reparsed.blocks, hasLength(2));
+      expect(reparsed.blocks[0].type, BlockTypes.callout);
+      expect(reparsed.blocks[1].type, BlockTypes.quote);
+    });
+
+    test(
+      'fixture corpus preserves source while exposing normalized output',
+      () {
+        final markdown = File(
+          'test/markdown/fixtures/source_fidelity_fixture.md',
+        ).readAsStringSync();
+
+        final report = BlockMarkdownCodec.inspect(markdown);
+
+        expect(report.roundTripsExactly, isTrue);
+        expect(report.hasWarnings, isFalse);
+        expect(report.sourceBackedBlockCount, greaterThan(10));
+        expect(report.preservedSourceBlockCount, report.sourceBackedBlockCount);
+        expect(report.changedSourceBlockCount, 0);
+        expect(report.rawMarkdownKinds, containsPair('html', 1));
+        expect(report.rawMarkdownKinds, containsPair('referenceDefinition', 1));
+        expect(report.rawMarkdownKinds, containsPair('footnoteDefinition', 1));
+        expect(report.normalizedRoundTripsExactly, isFalse);
+        expect(
+          report.issues.map((issue) => issue.kind),
+          contains(BlockMarkdownFidelityIssueKind.sourcePreserved),
+        );
+      },
+    );
   });
 }

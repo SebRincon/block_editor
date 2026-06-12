@@ -696,7 +696,9 @@ abstract final class BlockMarkdownCodec {
   static String? _encodeBlock(BlockNode block) {
     final text = block.delta == null ? '' : _encodeDelta(block.delta!);
     return switch (block.type) {
-      BlockTypes.paragraph => text,
+      // Inner newlines are hard breaks; bare `\n` would decode as a
+      // soft-wrap continuation and join with a space.
+      BlockTypes.paragraph => text.replaceAll('\n', '\\\n'),
       BlockTypes.heading1 => '# $text',
       BlockTypes.heading2 => '## $text',
       BlockTypes.heading3 => '### $text',
@@ -820,7 +822,7 @@ abstract final class BlockMarkdownCodec {
         : '';
     final header =
         '> [!$variant]$marker${title == null || title.isEmpty ? '' : ' $title'}';
-    final text = block.delta?.plainText ?? '';
+    final text = block.delta == null ? '' : _encodeDelta(block.delta!);
     if (text.isEmpty) return header;
     final body = text
         .split('\n')
@@ -836,12 +838,17 @@ abstract final class BlockMarkdownCodec {
   }
 
   static bool _separatesFromNext(String type) {
+    // Paragraphs need a blank line or the next line decodes as a soft-wrap
+    // continuation; callouts need one or a following quote's `>` lines are
+    // swallowed into the callout body.
     return type == BlockTypes.heading1 ||
         type == BlockTypes.heading2 ||
         type == BlockTypes.heading3 ||
         type == BlockTypes.heading4 ||
         type == BlockTypes.heading5 ||
         type == BlockTypes.heading6 ||
+        type == BlockTypes.paragraph ||
+        type == BlockTypes.callout ||
         type == BlockTypes.code ||
         type == BlockTypes.math ||
         type == BlockTypes.mermaid ||

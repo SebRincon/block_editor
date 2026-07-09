@@ -30,7 +30,9 @@ class BlockCursor extends StatefulWidget {
     this.cursorColor = const Color(0xFF000000),
     this.cursorWidth = 2.0,
     this.animation,
-    this.blinkDuration = const Duration(milliseconds: 500),
+    // Slower than a hard 500ms on/off flash so the caret feels calmer while
+    // still remaining visible (closer to macOS / VS Code comfort range).
+    this.blinkDuration = const Duration(milliseconds: 1060),
     this.child,
   });
 
@@ -127,13 +129,16 @@ class _BlockCursorState extends State<BlockCursor>
 
     return AnimatedBuilder(
       animation: _animation,
-      builder: (_, inner) => CursorColorScope(
-        color: widget.cursorColor.withValues(
-          alpha: _animation.value > 0.5 ? 1.0 : 0.0,
-        ),
-        cursorWidth: widget.cursorWidth,
-        child: inner!,
-      ),
+      builder: (_, inner) {
+        // Soft fade between ~20% and 100% opacity — no hard blackout flash.
+        final t = Curves.easeInOut.transform(_animation.value.clamp(0.0, 1.0));
+        final alpha = 0.22 + (0.78 * t);
+        return CursorColorScope(
+          color: widget.cursorColor.withValues(alpha: alpha),
+          cursorWidth: widget.cursorWidth,
+          child: inner!,
+        );
+      },
       child: child,
     );
   }

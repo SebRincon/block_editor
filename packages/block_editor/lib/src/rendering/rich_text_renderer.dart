@@ -1,5 +1,6 @@
 library;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
@@ -10,7 +11,10 @@ import 'editor_span_builder.dart';
 /// for [blockId], a blinking caret is painted over the same [Text.rich] widget
 /// that renders the text. Cursor measurement uses the same span tree and paint
 /// box as the rendered text, so font metrics and wrapping stay aligned.
-class RichTextRenderer extends StatelessWidget {
+///
+/// Markdown links and wiki links are tappable when the host supplies
+/// [BlockEditorScope.onInlineLinkActivated].
+class RichTextRenderer extends StatefulWidget {
   /// Creates a [RichTextRenderer] for [delta].
   const RichTextRenderer({
     super.key,
@@ -58,11 +62,67 @@ class RichTextRenderer extends StatelessWidget {
   final double cursorWidth;
 
   @override
+  State<RichTextRenderer> createState() => _RichTextRendererState();
+}
+
+class _RichTextRendererState extends State<RichTextRenderer> {
+  final Map<String, TapGestureRecognizer> _linkRecognizers = {};
+
+  @override
+  void dispose() {
+    for (final recognizer in _linkRecognizers.values) {
+      recognizer.dispose();
+    }
+    _linkRecognizers.clear();
+    super.dispose();
+  }
+
+  TapGestureRecognizer? _linkRecognizerFor(TextOp op) {
+    final link = op.attributes.link?.trim();
+    final wiki = op.attributes.wikiLink?.trim();
+    if ((link == null || link.isEmpty) && (wiki == null || wiki.isEmpty)) {
+      return null;
+    }
+    final key = wiki != null && wiki.isNotEmpty
+        ? 'wiki:$wiki'
+        : 'link:${link ?? ''}';
+    return _linkRecognizers.putIfAbsent(key, () {
+      return TapGestureRecognizer()
+        ..onTap = () {
+          final cb = BlockEditorScope.maybeOf(
+            context,
+          )?.onInlineLinkActivated;
+          if (cb == null) return;
+          if (wiki != null && wiki.isNotEmpty) {
+            cb(
+              InlineLinkActivation(
+                blockId: widget.blockId,
+                target: wiki,
+                kind: InlineLinkKind.wiki,
+              ),
+            );
+            return;
+          }
+          cb(
+            InlineLinkActivation(
+              blockId: widget.blockId,
+              target: link!,
+              kind: InlineLinkKind.url,
+            ),
+          );
+        };
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final variables = BlockEditorScope.maybeOf(context)?.variables ?? const {};
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
-    final effectiveBase = resolveBlockEditorTextStyle(context, baseStyle);
+    final effectiveBase = resolveBlockEditorTextStyle(
+      context,
+      widget.baseStyle,
+    );
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final spans = _buildSpans(
@@ -74,26 +134,26 @@ class RichTextRenderer extends StatelessWidget {
     final textSpan = TextSpan(style: effectiveBase, children: spans);
     final textWidget = Text.rich(
       textSpan,
-      textAlign: textAlign,
+      textAlign: widget.textAlign,
       textDirection: textDirection,
       textScaler: textScaler,
-      semanticsLabel: delta.plainText,
+      semanticsLabel: widget.delta.plainText,
       textHeightBehavior: blockEditorTextHeightBehavior,
     );
 
-    final sel = selection;
+    final sel = widget.selection;
     final isCursorBlock =
         sel is CollapsedSelection &&
-        sel.point.blockId == blockId &&
+        sel.point.blockId == widget.blockId &&
         sel.point.offset >= 0;
 
     if (!isCursorBlock) return textWidget;
 
     final scope = CursorColorScope.maybeOf(context);
-    final activeCursorColor = cursorColor ?? scope?.color;
+    final activeCursorColor = widget.cursorColor ?? scope?.color;
     if (activeCursorColor == null) return textWidget;
 
-    final effectiveCursorWidth = scope?.cursorWidth ?? cursorWidth;
+    final effectiveCursorWidth = scope?.cursorWidth ?? widget.cursorWidth;
     final cursorOff = (sel).point.offset;
     final cursorAffinity = sel.point.affinity;
 
@@ -102,7 +162,7 @@ class RichTextRenderer extends StatelessWidget {
         final textWidth = constraints.maxWidth;
         return CustomPaint(
           foregroundPainter: _InlineCursorPainter(
-            delta: delta,
+            delta: widget.delta,
             textSpan: textSpan,
             baseStyle: effectiveBase,
             variables: variables,
@@ -111,7 +171,7 @@ class RichTextRenderer extends StatelessWidget {
             cursorColor: activeCursorColor,
             cursorWidth: effectiveCursorWidth,
             textWidth: textWidth,
-            textAlign: textAlign,
+            textAlign: widget.textAlign,
             textDirection: textDirection,
             textScaler: textScaler,
           ),
@@ -131,9 +191,10 @@ class RichTextRenderer extends StatelessWidget {
     var offset = 0;
 
     final selRange = _resolvedSelectionRange();
-    final activeSelectionColor = selectionColor ?? editorTheme.selection;
+    final activeSelectionColor =
+        widget.selectionColor ?? editorTheme.selection;
 
-    for (final op in delta.ops) {
+    for (final op in widget.delta.ops) {
       if (op is VariableOp) {
         final resolved = variables[op.variableName] ?? '{{${op.variableName}}}';
         final opStart = offset;
@@ -180,8 +241,8 @@ class RichTextRenderer extends StatelessWidget {
       final length = op.text.length;
       final opStart = offset;
       final opEnd = offset + length;
-      if (composingRange != null &&
-          _overlaps(opStart, opEnd, composingRange!)) {
+      if (widget.composingRange != null &&
+          _overlaps(opStart, opEnd, widget.composingRange!)) {
         spans.addAll(
           _buildSpansWithComposing(
             op,
@@ -218,12 +279,12 @@ class RichTextRenderer extends StatelessWidget {
   }
 
   (int, int)? _resolvedSelectionRange() {
-    final sel = selection;
+    final sel = widget.selection;
     if (sel is! ExpandedSelection) return null;
     final anchorId = sel.anchor.blockId;
     final focusId = sel.focus.blockId;
     if (anchorId == focusId) {
-      if (blockId != anchorId) return null;
+      if (widget.blockId != anchorId) return null;
       final s = sel.anchor.offset <= sel.focus.offset
           ? sel.anchor.offset
           : sel.focus.offset;
@@ -232,14 +293,14 @@ class RichTextRenderer extends StatelessWidget {
           : sel.anchor.offset;
       return (s, e);
     }
-    if (blockId == anchorId) {
-      return (sel.anchor.offset, delta.plainText.length);
+    if (widget.blockId == anchorId) {
+      return (sel.anchor.offset, widget.delta.plainText.length);
     }
-    if (blockId == focusId) {
+    if (widget.blockId == focusId) {
       return (0, sel.focus.offset);
     }
-    if (blockId != anchorId && blockId != focusId) {
-      return (0, delta.plainText.length);
+    if (widget.blockId != anchorId && widget.blockId != focusId) {
+      return (0, widget.delta.plainText.length);
     }
     return null;
   }
@@ -278,9 +339,18 @@ class RichTextRenderer extends StatelessWidget {
       );
       var style = _spanStyle(selected, markdownTheme, baseStyle);
       style = style.copyWith(
-        backgroundColor: selectionColor ?? editorTheme.selection,
+        backgroundColor: widget.selectionColor ?? editorTheme.selection,
       );
-      result.add(TextSpan(text: selected.text, style: style));
+      result.add(
+        TextSpan(
+          text: selected.text,
+          style: style,
+          recognizer: _linkRecognizerFor(selected),
+          mouseCursor: _linkRecognizerFor(selected) != null
+              ? SystemMouseCursors.click
+              : MouseCursor.defer,
+        ),
+      );
     }
     if (clipEnd < opEnd) {
       result.add(
@@ -306,16 +376,19 @@ class RichTextRenderer extends StatelessWidget {
   ) {
     final attrs = op.attributes;
     final isCode = attrs.inlineCode ?? false;
-    final isLink = attrs.link != null;
-    final isWikiLink = attrs.wikiLink != null;
+    final isLink = attrs.link != null && attrs.link!.trim().isNotEmpty;
+    final isWikiLink =
+        attrs.wikiLink != null && attrs.wikiLink!.trim().isNotEmpty;
     final isFootnote = attrs.footnote != null;
+    final codeStyle = markdownTheme.inlineCodeStyle;
     final style = TextStyle(
       fontWeight: (attrs.bold ?? false) ? FontWeight.bold : null,
       fontStyle: (attrs.italic ?? false) ? FontStyle.italic : null,
       decoration: _buildDecoration(attrs),
-      fontFamily: isCode
-          ? markdownTheme.inlineCodeStyle.fontFamily ?? 'monospace'
-          : null,
+      fontFamily: isCode ? codeStyle.fontFamily ?? 'monospace' : null,
+      fontFamilyFallback: isCode ? codeStyle.fontFamilyFallback : null,
+      fontSize: isCode ? codeStyle.fontSize : null,
+      height: isCode ? codeStyle.height : null,
       backgroundColor: _resolveBackgroundColor(attrs, markdownTheme),
       color: _resolveColor(
         attrs,
@@ -343,7 +416,7 @@ class RichTextRenderer extends StatelessWidget {
     MarkdownDocumentThemeData markdownTheme,
     TextStyle baseStyle,
   ) {
-    final range = composingRange!;
+    final range = widget.composingRange!;
     final compStart = range.start.clamp(opStart, opEnd);
     final compEnd = range.end.clamp(opStart, opEnd);
     final result = <TextSpan>[];
@@ -401,21 +474,24 @@ class RichTextRenderer extends StatelessWidget {
   ) {
     final attrs = op.attributes;
     final isCode = attrs.inlineCode ?? false;
-    final isLink = attrs.link != null;
-    final isWikiLink = attrs.wikiLink != null;
+    final isLink = attrs.link != null && attrs.link!.trim().isNotEmpty;
+    final isWikiLink =
+        attrs.wikiLink != null && attrs.wikiLink!.trim().isNotEmpty;
     final isFootnote = attrs.footnote != null;
     final decorations = <TextDecoration>[TextDecoration.underline];
     if (attrs.underline ?? false) decorations.add(TextDecoration.underline);
     if (attrs.strikethrough ?? false) {
       decorations.add(TextDecoration.lineThrough);
     }
+    final codeStyle = markdownTheme.inlineCodeStyle;
     final style = TextStyle(
       fontWeight: (attrs.bold ?? false) ? FontWeight.bold : null,
       fontStyle: (attrs.italic ?? false) ? FontStyle.italic : null,
       decoration: TextDecoration.combine(decorations),
-      fontFamily: isCode
-          ? markdownTheme.inlineCodeStyle.fontFamily ?? 'monospace'
-          : null,
+      fontFamily: isCode ? codeStyle.fontFamily ?? 'monospace' : null,
+      fontFamilyFallback: isCode ? codeStyle.fontFamilyFallback : null,
+      fontSize: isCode ? codeStyle.fontSize : null,
+      height: isCode ? codeStyle.height : null,
       backgroundColor: _resolveBackgroundColor(attrs, markdownTheme),
       color: _resolveColor(
         attrs,
@@ -425,7 +501,17 @@ class RichTextRenderer extends StatelessWidget {
         markdownTheme: markdownTheme,
       ),
     );
-    if (!isFootnote) return TextSpan(text: op.text, style: style);
+    final recognizer = _linkRecognizerFor(op);
+    if (!isFootnote) {
+      return TextSpan(
+        text: op.text,
+        style: style,
+        recognizer: recognizer,
+        mouseCursor: recognizer != null
+            ? SystemMouseCursors.click
+            : MouseCursor.defer,
+      );
+    }
     return TextSpan(
       text: op.text,
       style: buildFootnoteMarkerStyle(
@@ -433,6 +519,10 @@ class RichTextRenderer extends StatelessWidget {
         markdownTheme,
         backgroundColor: style.backgroundColor,
       ).merge(style),
+      recognizer: recognizer,
+      mouseCursor: recognizer != null
+          ? SystemMouseCursors.click
+          : MouseCursor.defer,
     );
   }
 
@@ -443,28 +533,19 @@ class RichTextRenderer extends StatelessWidget {
     MarkdownDocumentThemeData markdownTheme,
     TextStyle baseStyle,
   ) {
-    final attrs = op.attributes;
-    final isCode = attrs.inlineCode ?? false;
-    final isLink = attrs.link != null;
-    final isWikiLink = attrs.wikiLink != null;
-    final isFootnote = attrs.footnote != null;
-    final style = TextStyle(
-      fontWeight: (attrs.bold ?? false) ? FontWeight.bold : null,
-      fontStyle: (attrs.italic ?? false) ? FontStyle.italic : null,
-      decoration: _buildDecoration(attrs),
-      fontFamily: isCode
-          ? markdownTheme.inlineCodeStyle.fontFamily ?? 'monospace'
-          : null,
-      backgroundColor: _resolveBackgroundColor(attrs, markdownTheme),
-      color: _resolveColor(
-        attrs,
-        isLink: isLink,
-        isWikiLink: isWikiLink,
-        isFootnote: isFootnote,
-        markdownTheme: markdownTheme,
-      ),
-    );
-    if (!isFootnote) return TextSpan(text: op.text, style: style);
+    final style = _spanStyle(op, markdownTheme, baseStyle);
+    final recognizer = _linkRecognizerFor(op);
+    final isFootnote = op.attributes.footnote != null;
+    if (!isFootnote) {
+      return TextSpan(
+        text: op.text,
+        style: style,
+        recognizer: recognizer,
+        mouseCursor: recognizer != null
+            ? SystemMouseCursors.click
+            : MouseCursor.defer,
+      );
+    }
     return TextSpan(
       text: op.text,
       style: buildFootnoteMarkerStyle(
@@ -472,12 +553,21 @@ class RichTextRenderer extends StatelessWidget {
         markdownTheme,
         backgroundColor: style.backgroundColor,
       ).merge(style),
+      recognizer: recognizer,
+      mouseCursor: recognizer != null
+          ? SystemMouseCursors.click
+          : MouseCursor.defer,
     );
   }
 
   TextDecoration? _buildDecoration(InlineAttributes attrs) {
     final d = <TextDecoration>[];
-    if (attrs.underline ?? false) d.add(TextDecoration.underline);
+    final isLink =
+        (attrs.link != null && attrs.link!.trim().isNotEmpty) ||
+        (attrs.wikiLink != null && attrs.wikiLink!.trim().isNotEmpty);
+    if (isLink || (attrs.underline ?? false)) {
+      d.add(TextDecoration.underline);
+    }
     if (attrs.strikethrough ?? false) d.add(TextDecoration.lineThrough);
     if (d.isEmpty) return null;
     return TextDecoration.combine(d);
@@ -506,7 +596,9 @@ class RichTextRenderer extends StatelessWidget {
     MarkdownDocumentThemeData markdownTheme,
   ) {
     final isCode = attrs.inlineCode ?? false;
-    if (isCode) return inlineCodeColor ?? markdownTheme.inlineCodeBackground;
+    if (isCode) {
+      return widget.inlineCodeColor ?? markdownTheme.inlineCodeBackground;
+    }
     if (attrs.highlight == true) return markdownTheme.highlightBackground;
     if (attrs.wikiLink != null && attrs.embed == true) {
       return markdownTheme.embedBackground;

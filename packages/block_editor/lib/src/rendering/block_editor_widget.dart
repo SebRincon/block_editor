@@ -77,6 +77,7 @@ class BlockEditorWidget extends StatefulWidget {
     this.cursorColor,
     this.selectionColor,
     this.onCustomEvent,
+    this.onInlineLinkActivated,
     this.variables = const {},
     this.toolbarBreakpoint = 768.0,
     this.showFormattingToolbar = true,
@@ -110,6 +111,9 @@ class BlockEditorWidget extends StatefulWidget {
 
   /// Called when a third-party block plugin emits a [CustomBlockEvent].
   final void Function(CustomBlockEvent)? onCustomEvent;
+
+  /// Called when the user activates an inline markdown / wiki link.
+  final ValueChanged<InlineLinkActivation>? onInlineLinkActivated;
 
   /// The variable resolution map for inline [VariableOp] embeds.
   final Map<String, String> variables;
@@ -1758,6 +1762,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       cursorColor: cursorColor,
       selectionColor: selectionColor,
       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
+      onInlineLinkActivated: widget.onInlineLinkActivated,
       sourceEditingConfig: widget.sourceEditingConfig,
       child: editorChild,
     );

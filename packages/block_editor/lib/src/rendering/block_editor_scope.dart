@@ -28,6 +28,7 @@ class BlockEditorScope extends InheritedWidget {
     this.cursorColor,
     this.selectionColor,
     this.onEmbeddedInputFocusChanged,
+    this.onInlineLinkActivated,
     this.imageConfig,
     this.videoConfig,
     this.youTubeConfig,
@@ -56,6 +57,9 @@ class BlockEditorScope extends InheritedWidget {
   /// Called when an embedded platform text input, such as an editable table
   /// cell, gains or loses focus.
   final ValueChanged<bool>? onEmbeddedInputFocusChanged;
+
+  /// Called when the user activates an inline markdown / wiki link span.
+  final ValueChanged<InlineLinkActivation>? onInlineLinkActivated;
 
   /// Optional configuration for image blocks.
   final ImageBlockConfig? imageConfig;
@@ -93,6 +97,7 @@ class BlockEditorScope extends InheritedWidget {
         cursorColor != oldWidget.cursorColor ||
         selectionColor != oldWidget.selectionColor ||
         onEmbeddedInputFocusChanged != oldWidget.onEmbeddedInputFocusChanged ||
+        onInlineLinkActivated != oldWidget.onInlineLinkActivated ||
         imageConfig != oldWidget.imageConfig ||
         videoConfig != oldWidget.videoConfig ||
         youTubeConfig != oldWidget.youTubeConfig ||
@@ -102,4 +107,32 @@ class BlockEditorScope extends InheritedWidget {
         linkConfig != oldWidget.linkConfig ||
         sourceEditingConfig != oldWidget.sourceEditingConfig;
   }
+}
+
+/// Kind of inline navigable span the user activated.
+enum InlineLinkKind {
+  /// Markdown `[label](url)` destination.
+  url,
+
+  /// Wiki / note link `[[target]]` or `[[target|label]]`.
+  wiki,
+}
+
+/// Payload for [BlockEditorScope.onInlineLinkActivated].
+final class InlineLinkActivation {
+  /// Creates an activation for [target] inside [blockId].
+  const InlineLinkActivation({
+    required this.blockId,
+    required this.target,
+    required this.kind,
+  });
+
+  /// Block that owns the activated span.
+  final String blockId;
+
+  /// Raw destination: URL, wiki target, or relative path string.
+  final String target;
+
+  /// Whether [target] came from a markdown link or wiki link.
+  final InlineLinkKind kind;
 }

@@ -1,4 +1,5 @@
 import 'package:block_editor/block_editor.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -117,6 +118,88 @@ void main() {
       // Material fallback mono (no shadcn Theme in this harness).
       expect(span.style!.fontFamily, 'monospace');
       expect(span.style!.backgroundColor, isNotNull);
+    });
+
+    testWidgets('wiki and url link spans attach tap recognizers', (
+      tester,
+    ) async {
+      final activations = <InlineLinkActivation>[];
+      final wikiDelta = TextDelta([
+        const TextOp(
+          'open-me',
+          attributes: InlineAttributes(wikiLink: 'docs/plan'),
+        ),
+      ]);
+      final urlDelta = TextDelta([
+        const TextOp(
+          'open-me',
+          attributes: InlineAttributes(link: 'https://example.com'),
+        ),
+      ]);
+      await tester.pumpWidget(
+        wrap(
+          BlockEditorScope(
+            onInlineLinkActivated: activations.add,
+            child: Column(
+              children: [
+                RichTextRenderer(delta: wikiDelta, blockId: 'b1'),
+                RichTextRenderer(delta: urlDelta, blockId: 'b2'),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      TextSpan leafWithText(TextSpan root, String text) {
+        TextSpan? found;
+        void visit(TextSpan span) {
+          if (found != null) return;
+          if (span.text == text) {
+            found = span;
+            return;
+          }
+          for (final child in span.children ?? const <InlineSpan>[]) {
+            if (child is TextSpan) visit(child);
+          }
+        }
+
+        visit(root);
+        return found!;
+      }
+
+      final wikiRich = tester.widget<RichText>(
+        find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is RichTextRenderer && w.blockId == 'b1',
+          ),
+          matching: find.byType(RichText),
+        ),
+      );
+      final urlRich = tester.widget<RichText>(
+        find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is RichTextRenderer && w.blockId == 'b2',
+          ),
+          matching: find.byType(RichText),
+        ),
+      );
+      final wikiSpan = leafWithText(wikiRich.text as TextSpan, 'open-me');
+      final urlSpan = leafWithText(urlRich.text as TextSpan, 'open-me');
+      expect(wikiSpan.recognizer, isA<TapGestureRecognizer>());
+      expect(urlSpan.recognizer, isA<TapGestureRecognizer>());
+
+      // Fire recognizers directly (widget tester hit-testing can miss thin
+      // rich-text spans depending on layout).
+      (wikiSpan.recognizer! as TapGestureRecognizer).onTap!();
+      (urlSpan.recognizer! as TapGestureRecognizer).onTap!();
+      expect(activations.map((a) => a.kind), [
+        InlineLinkKind.wiki,
+        InlineLinkKind.url,
+      ]);
+      expect(activations.map((a) => a.target), [
+        'docs/plan',
+        'https://example.com',
+      ]);
     });
 
     testWidgets('link op uses link color', (tester) async {

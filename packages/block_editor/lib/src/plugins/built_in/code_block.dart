@@ -8,6 +8,90 @@ import 'package:block_editor/block_editor.dart';
 import '../../rendering/embedded_text_editing_shortcuts.dart';
 import '../../rendering/source_syntax_highlighter.dart';
 
+/// Shared metrics for the dual-layer code fence (highlight overlay + field).
+///
+/// Overlay, transparent [TextField], and line numbers must share the same
+/// height, strut, and text-height behavior so token color upgrades never reflow
+/// the block.
+@immutable
+final class CodeFenceMetrics {
+  /// Creates fence metrics.
+  const CodeFenceMetrics({
+    required this.baseStyle,
+    required this.transparentStyle,
+    required this.lineNumberStyle,
+    required this.labelStyle,
+    required this.textHeightBehavior,
+    required this.strutStyle,
+  });
+
+  final TextStyle baseStyle;
+  final TextStyle transparentStyle;
+  final TextStyle lineNumberStyle;
+  final TextStyle labelStyle;
+  final TextHeightBehavior textHeightBehavior;
+  final StrutStyle strutStyle;
+}
+
+/// Resolves mono style + layout metrics for fenced code blocks.
+///
+/// Resolution order: host [hostStyle] → [config] overrides → theme mono →
+/// generic monospace.
+CodeFenceMetrics resolveCodeFenceMetrics({
+  required BlockEditorThemeData editorTheme,
+  required MarkdownDocumentThemeData markdownTheme,
+  TextStyle? hostStyle,
+  CodeBlockConfig? config,
+}) {
+  final themeMono = editorTheme.monoStyle;
+  final fontFamily =
+      hostStyle?.fontFamily ??
+      config?.fontFamily ??
+      themeMono.fontFamily ??
+      'monospace';
+  final fontFamilyFallback =
+      hostStyle?.fontFamilyFallback ??
+      config?.fontFamilyFallback ??
+      themeMono.fontFamilyFallback ??
+      const <String>['monospace'];
+  final fontSize =
+      hostStyle?.fontSize ?? config?.fontSize ?? themeMono.fontSize ?? 13.0;
+  final height = hostStyle?.height ?? themeMono.height ?? 1.45;
+  final baseStyle = (hostStyle ?? themeMono).copyWith(
+    fontFamily: fontFamily,
+    fontFamilyFallback: fontFamilyFallback,
+    fontSize: fontSize,
+    color: hostStyle?.color ?? markdownTheme.codeBlockForeground,
+    height: height,
+    letterSpacing: 0,
+  );
+  const textHeightBehavior = TextHeightBehavior(
+    applyHeightToFirstAscent: false,
+    applyHeightToLastDescent: false,
+  );
+  final strutStyle = StrutStyle.fromTextStyle(
+    baseStyle,
+    forceStrutHeight: true,
+  );
+  return CodeFenceMetrics(
+    baseStyle: baseStyle,
+    transparentStyle: baseStyle.copyWith(
+      color: Colors.transparent,
+      decorationColor: Colors.transparent,
+    ),
+    lineNumberStyle: baseStyle.copyWith(
+      color: markdownTheme.codeBlockMutedForeground,
+    ),
+    labelStyle: baseStyle.copyWith(
+      fontSize: 12,
+      height: 1,
+      color: markdownTheme.codeBlockMutedForeground,
+    ),
+    textHeightBehavior: textHeightBehavior,
+    strutStyle: strutStyle,
+  );
+}
+
 InputDecoration _embeddedCodeInputDecoration() {
   return const InputDecoration(
     isDense: true,
@@ -168,37 +252,32 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   @override
   Widget build(BuildContext context) {
     final scope = BlockEditorScope.maybeOf(context);
+    final highlightListenable = scope?.sourceEditingConfig
+        ?.highlightListenable
+        ?.call(widget.node.id);
+    final content = _buildFenceBody(context, scope);
+    if (highlightListenable == null) return content;
+    return ListenableBuilder(
+      listenable: highlightListenable,
+      builder: (context, _) => _buildFenceBody(context, scope),
+    );
+  }
+
+  Widget _buildFenceBody(BuildContext context, BlockEditorScope? scope) {
     final config = scope?.codeConfig;
     final readOnly = scope?.readOnly ?? false;
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final configuredSourceStyle = scope?.sourceEditingConfig?.textStyle;
-    final fontSize =
-        configuredSourceStyle?.fontSize ?? config?.fontSize ?? 13.0;
-    final fontFamily =
-        configuredSourceStyle?.fontFamily ??
-        config?.fontFamily ??
-        'Cascadia Mono';
-    final fontFamilyFallback =
-        configuredSourceStyle?.fontFamilyFallback ??
-        config?.fontFamilyFallback ??
-        const [
-          'JetBrains Mono',
-          'Fira Code',
-          'MesloLGS NF',
-          'Monaco',
-          'monospace',
-        ];
+    final metrics = resolveCodeFenceMetrics(
+      editorTheme: editorTheme,
+      markdownTheme: markdownTheme,
+      hostStyle: configuredSourceStyle,
+      config: config,
+    );
+    final textStyle = metrics.baseStyle;
     final showLineNumbers = config?.showLineNumbers ?? true;
     final showLanguageSelector = config?.showLanguageSelector ?? true;
-    final textStyle = (configuredSourceStyle ?? const TextStyle()).copyWith(
-      fontFamily: fontFamily,
-      fontFamilyFallback: fontFamilyFallback,
-      fontSize: fontSize,
-      color: configuredSourceStyle?.color ?? markdownTheme.codeBlockForeground,
-      height: configuredSourceStyle?.height ?? 1.45,
-      letterSpacing: 0,
-    );
     final highlightedCode = buildHighlightedCodeSpan(
       _code,
       context: context,
@@ -208,10 +287,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       editorTheme: editorTheme,
       markdownTheme: markdownTheme,
     );
-    final transparentTextStyle = textStyle.copyWith(
-      color: Colors.transparent,
-      decorationColor: Colors.transparent,
-    );
+    final transparentTextStyle = metrics.transparentStyle;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -244,20 +320,21 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                             _lineCount,
                             (i) => Text(
                               '${i + 1}',
-                              style: TextStyle(
-                                fontFamily: fontFamily,
-                                fontFamilyFallback: fontFamilyFallback,
-                                fontSize: fontSize,
+                              style: metrics.lineNumberStyle.copyWith(
                                 color: markdownTheme.codeBlockMutedForeground,
-                                height: 1.5,
                               ),
+                              textHeightBehavior: metrics.textHeightBehavior,
                             ),
                           ),
                         ),
                       ),
                     Expanded(
                       child: readOnly
-                          ? SelectableText.rich(highlightedCode)
+                          ? SelectableText.rich(
+                              highlightedCode,
+                              textHeightBehavior: metrics.textHeightBehavior,
+                              strutStyle: metrics.strutStyle,
+                            )
                           : Material(
                               color: Colors.transparent,
                               child: Stack(
@@ -267,10 +344,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                     child: Text.rich(
                                       highlightedCode,
                                       textHeightBehavior:
-                                          const TextHeightBehavior(
-                                            applyHeightToFirstAscent: false,
-                                            applyHeightToLastDescent: false,
-                                          ),
+                                          metrics.textHeightBehavior,
+                                      strutStyle: metrics.strutStyle,
                                     ),
                                   ),
                                   TextSelectionTheme(
@@ -285,6 +360,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                       keyboardType: TextInputType.multiline,
                                       textInputAction: TextInputAction.newline,
                                       style: transparentTextStyle,
+                                      strutStyle: metrics.strutStyle,
                                       cursorColor: editorTheme.cursor,
                                       decoration:
                                           _embeddedCodeInputDecoration(),
@@ -327,12 +403,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                       ),
                       child: Text(
                         _language,
-                        style: TextStyle(
-                          fontFamily: fontFamily,
-                          fontFamilyFallback: fontFamilyFallback,
-                          fontSize: 12,
+                        style: metrics.labelStyle.copyWith(
                           color: markdownTheme.codeBlockMutedForeground,
-                          height: 1,
                         ),
                       ),
                     ),

@@ -48,11 +48,22 @@ typedef BlockSourceHighlighter =
 /// Shared configuration for embedded source editors inside block_editor.
 final class BlockSourceEditingConfig {
   /// Creates source editor configuration.
-  const BlockSourceEditingConfig({this.textStyle, this.highlighter});
+  const BlockSourceEditingConfig({
+    this.textStyle,
+    this.highlighter,
+    this.highlightListenable,
+  });
 
   /// Optional monospace text style used by source-backed blocks.
   final TextStyle? textStyle;
 
   /// Optional host-provided syntax highlighter.
   final BlockSourceHighlighter? highlighter;
+
+  /// Optional per-block [Listenable] for async highlight upgrades.
+  ///
+  /// When non-null for a block, the code fence rebuilds only that block when
+  /// the listenable notifies (e.g. TextMate grammar tokens arrived), instead of
+  /// requiring the host to rebuild the entire Markdown editor.
+  final Listenable? Function(String blockId)? highlightListenable;
 }

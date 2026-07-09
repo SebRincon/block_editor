@@ -142,7 +142,16 @@ final class MarkdownDocumentThemeData {
     final foreground = editor.foreground;
     final mutedForeground = editor.mutedForeground;
     final bodyFamily = inherited.fontFamily;
-    final codeFamily = 'JetBrainsMono';
+    // Prefer shadcn mono / inlineCode tokens so document mono matches the host
+    // IDE (GeistMono in vten). Never hardcode unregistered families like
+    // 'JetBrainsMono' (missing space) or product-default Cascadia.
+    final monoBase = editor.monoStyle;
+    final codeFamily = monoBase.fontFamily ??
+        editor.inlineCodeStyle.fontFamily ??
+        'monospace';
+    final codeFamilyFallback = monoBase.fontFamilyFallback ??
+        editor.inlineCodeStyle.fontFamilyFallback ??
+        const ['monospace'];
     final tableHeaderSurface = material.Color.alphaBlend(
       foreground.withValues(alpha: 0.035),
       editor.background,
@@ -171,7 +180,7 @@ final class MarkdownDocumentThemeData {
     );
     final codeStyle = editor.inlineCodeStyle.copyWith(
       fontFamily: codeFamily,
-      fontFamilyFallback: const ['MesloLGS NF', 'monospace'],
+      fontFamilyFallback: codeFamilyFallback,
       fontSize: 13.5,
       height: 1.45,
       letterSpacing: 0,

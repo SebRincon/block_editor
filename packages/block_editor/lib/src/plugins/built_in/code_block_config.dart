@@ -12,15 +12,9 @@ final class CodeBlockConfig {
   /// Creates a [CodeBlockConfig].
   const CodeBlockConfig({
     this.theme,
-    this.fontFamily = 'Cascadia Mono',
-    this.fontFamilyFallback = const [
-      'JetBrains Mono',
-      'Fira Code',
-      'MesloLGS NF',
-      'Monaco',
-      'monospace',
-    ],
-    this.fontSize = 13.0,
+    this.fontFamily,
+    this.fontFamilyFallback,
+    this.fontSize,
     this.showLineNumbers = true,
     this.showLanguageSelector = true,
     this.tabSize = 2,
@@ -31,14 +25,21 @@ final class CodeBlockConfig {
   /// When null the block uses its default theme.
   final String? theme;
 
-  /// The preferred font family used for code text.
-  final String fontFamily;
+  /// Preferred font family for code text.
+  ///
+  /// When null, the block resolves mono from host
+  /// [BlockSourceEditingConfig.textStyle] or [BlockEditorThemeData.monoStyle].
+  final String? fontFamily;
 
   /// Fallback font families used when [fontFamily] is unavailable.
-  final List<String> fontFamilyFallback;
+  ///
+  /// When null, theme mono fallbacks are used.
+  final List<String>? fontFamilyFallback;
 
   /// The font size used for code text.
-  final double fontSize;
+  ///
+  /// When null, the resolved mono style size (default 13) is used.
+  final double? fontSize;
 
   /// Whether line numbers are shown to the left of the code.
   final bool showLineNumbers;
@@ -52,18 +53,21 @@ final class CodeBlockConfig {
   /// Returns a copy of this config with the given fields replaced.
   CodeBlockConfig copyWith({
     Object? theme = _sentinel,
-    String? fontFamily,
-    List<String>? fontFamilyFallback,
-    double? fontSize,
+    Object? fontFamily = _sentinel,
+    Object? fontFamilyFallback = _sentinel,
+    Object? fontSize = _sentinel,
     bool? showLineNumbers,
     bool? showLanguageSelector,
     int? tabSize,
   }) {
     return CodeBlockConfig(
       theme: theme == _sentinel ? this.theme : theme as String?,
-      fontFamily: fontFamily ?? this.fontFamily,
-      fontFamilyFallback: fontFamilyFallback ?? this.fontFamilyFallback,
-      fontSize: fontSize ?? this.fontSize,
+      fontFamily:
+          fontFamily == _sentinel ? this.fontFamily : fontFamily as String?,
+      fontFamilyFallback: fontFamilyFallback == _sentinel
+          ? this.fontFamilyFallback
+          : fontFamilyFallback as List<String>?,
+      fontSize: fontSize == _sentinel ? this.fontSize : fontSize as double?,
       showLineNumbers: showLineNumbers ?? this.showLineNumbers,
       showLanguageSelector: showLanguageSelector ?? this.showLanguageSelector,
       tabSize: tabSize ?? this.tabSize,

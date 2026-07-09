@@ -114,7 +114,8 @@ void main() {
         wrap(RichTextRenderer(delta: delta, blockId: 'b1')),
       );
       final span = firstSpanFrom(tester);
-      expect(span.style!.fontFamily, 'JetBrainsMono');
+      // Material fallback mono (no shadcn Theme in this harness).
+      expect(span.style!.fontFamily, 'monospace');
       expect(span.style!.backgroundColor, isNotNull);
     });
 

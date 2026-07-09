@@ -101,15 +101,10 @@ void main() {
     test('default values are set correctly', () {
       const config = CodeBlockConfig();
       expect(config.theme, isNull);
-      expect(config.fontFamily, 'Cascadia Mono');
-      expect(config.fontFamilyFallback, [
-        'JetBrains Mono',
-        'Fira Code',
-        'MesloLGS NF',
-        'Monaco',
-        'monospace',
-      ]);
-      expect(config.fontSize, 13.0);
+      // Fonts resolve from theme/host mono — config defaults stay null.
+      expect(config.fontFamily, isNull);
+      expect(config.fontFamilyFallback, isNull);
+      expect(config.fontSize, isNull);
       expect(config.showLineNumbers, isTrue);
       expect(config.showLanguageSelector, isTrue);
       expect(config.tabSize, 2);

@@ -13,6 +13,28 @@ BlockNode richBlock(List<DeltaOp> deltaOps) {
 }
 
 void main() {
+  group('applyBold', () {
+    test('toggles bold off when selection is fully bold', () {
+      final controller = makeController();
+      final ops = EditorEditingOperations(controller);
+      final node = richBlock([
+        const TextOp('hi', attributes: InlineAttributes(bold: true)),
+      ]);
+      controller.append(node);
+      controller.updateSelection(
+        ExpandedSelection(
+          anchor: SelectionPoint(blockId: node.id, offset: 0),
+          focus: SelectionPoint(blockId: node.id, offset: 2),
+        ),
+      );
+      ops.applyBold();
+      final delta = controller.document.findById(node.id)!.delta!;
+      expect(delta.plainText, 'hi');
+      expect((delta.ops.single as TextOp).attributes.bold, isNull);
+      controller.dispose();
+    });
+  });
+
   group('insertCharacter', () {
     test('inserts into empty block', () {
       final controller = makeController();
@@ -113,7 +135,7 @@ void main() {
       },
     );
 
-    test('does nothing when selection is not collapsed', () {
+    test('replaces expanded selection (type-over-selection)', () {
       final controller = makeController();
       final ops = EditorEditingOperations(controller);
       final node = plainBlock('abc');
@@ -125,7 +147,9 @@ void main() {
         ),
       );
       ops.insertCharacter('X');
-      expect(controller.document.findById(node.id)!.delta!.plainText, 'abc');
+      expect(controller.document.findById(node.id)!.delta!.plainText, 'Xc');
+      final sel = controller.selection as CollapsedSelection;
+      expect(sel.point.offset, 1);
       controller.dispose();
     });
 

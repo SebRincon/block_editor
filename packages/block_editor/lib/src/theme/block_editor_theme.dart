@@ -42,6 +42,7 @@ final class BlockEditorThemeData {
     required this.smallStyle,
     required this.xSmallStyle,
     required this.inlineCodeStyle,
+    required this.monoStyle,
     required this.mutedStyle,
   });
 
@@ -74,6 +75,12 @@ final class BlockEditorThemeData {
   final material.TextStyle smallStyle;
   final material.TextStyle xSmallStyle;
   final material.TextStyle inlineCodeStyle;
+
+  /// Shared monospace style for fenced code, source panes, and related UI.
+  ///
+  /// Prefer host [BlockSourceEditingConfig.textStyle] when provided; otherwise
+  /// resolve from this token so document mono surfaces stay consistent.
+  final material.TextStyle monoStyle;
   final material.TextStyle mutedStyle;
 
   factory BlockEditorThemeData.fromContext(material.BuildContext context) {
@@ -113,6 +120,12 @@ final class BlockEditorThemeData {
         inlineCodeStyle: typography.inlineCode.copyWith(
           color: colors.foreground,
           backgroundColor: colors.muted,
+        ),
+        monoStyle: typography.mono.copyWith(
+          color: colors.foreground,
+          fontSize: 13,
+          height: 1.45,
+          letterSpacing: 0,
         ),
         mutedStyle: typography.textMuted.copyWith(
           color: colors.mutedForeground,
@@ -186,6 +199,13 @@ final class BlockEditorThemeData {
         color: foreground,
         backgroundColor: muted,
       ),
+      monoStyle: (text.bodySmall ?? const material.TextStyle()).copyWith(
+        fontSize: 13,
+        fontFamily: 'monospace',
+        height: 1.45,
+        letterSpacing: 0,
+        color: foreground,
+      ),
       mutedStyle: (text.bodySmall ?? const material.TextStyle()).copyWith(
         fontSize: 14,
         color: mutedForeground,
@@ -246,6 +266,13 @@ final class BlockEditorThemeData {
         fontWeight: material.FontWeight.w600,
         color: foreground,
         backgroundColor: inlineCodeBackground,
+      ),
+      monoStyle: material.TextStyle(
+        fontSize: 13,
+        fontFamily: 'monospace',
+        height: 1.45,
+        letterSpacing: 0,
+        color: foreground,
       ),
       mutedStyle: material.TextStyle(fontSize: 14, color: mutedForeground),
     );

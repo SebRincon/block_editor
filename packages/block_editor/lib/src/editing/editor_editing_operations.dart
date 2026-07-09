@@ -30,12 +30,19 @@ class EditorEditingOperations {
   /// merged with any pending attributes set by formatting shortcuts. Pending
   /// attributes are cleared after each insertion. Does nothing when the
   /// current selection is not a [CollapsedSelection] or [character] is empty.
+  ///
+  /// When the selection is expanded, the selected range is deleted first and
+  /// [character] replaces it (standard editor type-over-selection).
   void insertCharacter(String character) {
     if (character.isEmpty) return;
     final sel = controller.selection;
-    if (sel is! CollapsedSelection) return;
-    final blockId = sel.point.blockId;
-    final offset = sel.point.offset;
+    if (sel is ExpandedSelection) {
+      _deleteSelectedRange(sel);
+    }
+    final afterDelete = controller.selection;
+    if (afterDelete is! CollapsedSelection) return;
+    final blockId = afterDelete.point.blockId;
+    final offset = afterDelete.point.offset;
     final node = controller.document.findById(blockId);
     if (node == null) return;
     final delta = node.delta ?? TextDelta.empty();

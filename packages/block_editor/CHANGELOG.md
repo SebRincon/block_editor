@@ -7,6 +7,26 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## Unreleased — 2026-07-09
+
+### Changed
+
+- Document mono typography now resolves from shadcn `typography.mono` /
+  `inlineCode` via new `BlockEditorThemeData.monoStyle` (no more hardcoded
+  `JetBrainsMono` / Cascadia package defaults for fences and source panes)
+- Code fence dual-layer editing shares one metrics contract (base style, line
+  numbers, strut, text-height behavior) so highlight upgrades do not reflow
+- `CodeBlockConfig` font fields are optional and defer to host/theme mono
+- `BlockSourceEditingConfig.highlightListenable` lets hosts rebuild a single
+  fence when async syntax tokens arrive
+- Table cells use unified idle/edit padding; table chrome drops the soft
+  Material shadow (border-only card)
+
+### Fixed
+
+- Typing over an expanded selection now replaces the selection instead of a
+  no-op (`insertCharacter`)
+
 ## Unreleased — 2026-05-08
 
 ### Added

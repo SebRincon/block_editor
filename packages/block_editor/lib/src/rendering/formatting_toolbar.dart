@@ -280,7 +280,7 @@ class _FormattingToolbarState extends State<FormattingToolbar> {
       child: Material(
         elevation: 4,
         color: editorTheme.popover,
-        shadowColor: Colors.black.withValues(alpha: 0.20),
+        shadowColor: editorTheme.border,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(editorTheme.radiusLg),
           side: BorderSide(color: editorTheme.border),
@@ -556,7 +556,7 @@ class _PalettePopover extends StatelessWidget {
               child: Material(
                 elevation: 6,
                 color: editorTheme.popover,
-                shadowColor: Colors.black.withValues(alpha: 0.20),
+                shadowColor: editorTheme.border,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(editorTheme.radiusMd),
                   side: BorderSide(color: editorTheme.border),

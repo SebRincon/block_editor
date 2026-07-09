@@ -53,19 +53,16 @@ TextStyle _sourceEditorTextStyle(
   final configuredStyle = BlockEditorScope.maybeOf(
     context,
   )?.sourceEditingConfig?.textStyle;
+  final editorTheme = BlockEditorThemeData.fromContext(context);
+  final themeMono = editorTheme.monoStyle;
   final base =
       configuredStyle ??
-      const TextStyle(
-        fontFamily: 'Cascadia Mono',
-        fontFamilyFallback: [
-          'JetBrains Mono',
-          'Fira Code',
-          'MesloLGS NF',
-          'Monaco',
-          'monospace',
-        ],
-        fontSize: 13,
-        height: 1.45,
+      themeMono.copyWith(
+        fontFamily: themeMono.fontFamily ?? 'monospace',
+        fontFamilyFallback:
+            themeMono.fontFamilyFallback ?? const <String>['monospace'],
+        fontSize: themeMono.fontSize ?? 13,
+        height: themeMono.height ?? 1.45,
         letterSpacing: 0,
       );
   return base.copyWith(
@@ -3472,9 +3469,14 @@ class _TableWidgetState extends State<TableWidget> {
         : sourceRows.map((row) => _normalizeRow(row, columnCount)).toList();
     final activeRowIndex = _activeRow(effectiveRows.length);
     final activeColumnIndex = _activeColumn(columnCount);
-    final reserveControlGutters = !readOnly;
-    final showControls = reserveControlGutters && _hoveringTable;
-    if (reserveControlGutters) {
+    // Editable tables reserve a thin control gutter so add/delete controls and
+    // resize hit-targets stay outside cell content. Read-only tables stay
+    // flush. (Hover-only gutters regressed control anchoring; revisit with an
+    // Overlay portal in a later wave.)
+    final allowControls = !readOnly;
+    final showControls = allowControls && _hoveringTable;
+    final reserveControlGutters = allowControls;
+    if (allowControls) {
       _scheduleControlAnchorUpdate(activeRowIndex, activeColumnIndex);
     }
 
@@ -3516,71 +3518,60 @@ class _TableWidgetState extends State<TableWidget> {
                           borderRadius: BorderRadius.circular(
                             editorTheme.radiusSm,
                           ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.025),
-                              blurRadius: 10,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
                         ),
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
                           child: Table(
-                            defaultColumnWidth: const IntrinsicColumnWidth(),
-                            columnWidths: {
-                              for (
-                                var column = 0;
-                                column < columnCount;
-                                column++
-                              )
-                                if (_columnWidths[column] != null)
-                                  column: FixedColumnWidth(
-                                    _columnWidths[column]!,
-                                  ),
-                            },
-                            border: TableBorder(
-                              horizontalInside: BorderSide(
-                                color: markdownTheme.tableBorder,
-                              ),
-                              verticalInside: BorderSide(
-                                color: markdownTheme.tableBorder,
-                              ),
+                          defaultColumnWidth: const IntrinsicColumnWidth(),
+                          columnWidths: {
+                            for (var column = 0; column < columnCount; column++)
+                              if (_columnWidths[column] != null)
+                                column: FixedColumnWidth(
+                                  _columnWidths[column]!,
+                                ),
+                          },
+                          border: TableBorder(
+                            horizontalInside: BorderSide(
+                              color: markdownTheme.tableBorder,
                             ),
-                            children: [
+                            verticalInside: BorderSide(
+                              color: markdownTheme.tableBorder,
+                            ),
+                          ),
+                          children: [
+                            _buildRow(
+                              context,
+                              cells: effectiveHeaders,
+                              columnCount: columnCount,
+                              rowIndex: -1,
+                              header: true,
+                              readOnly: readOnly,
+                              rowCount: effectiveRows.length,
+                              activeRowIndex: activeRowIndex,
+                              activeColumnIndex: activeColumnIndex,
+                              alignments: sourceAlignments,
+                            ),
+                            for (
+                              var index = 0;
+                              index < effectiveRows.length;
+                              index++
+                            )
                               _buildRow(
                                 context,
-                                cells: effectiveHeaders,
+                                cells: effectiveRows[index],
                                 columnCount: columnCount,
-                                rowIndex: -1,
-                                header: true,
+                                rowIndex: index,
                                 readOnly: readOnly,
                                 rowCount: effectiveRows.length,
                                 activeRowIndex: activeRowIndex,
                                 activeColumnIndex: activeColumnIndex,
                                 alignments: sourceAlignments,
                               ),
-                              for (
-                                var index = 0;
-                                index < effectiveRows.length;
-                                index++
-                              )
-                                _buildRow(
-                                  context,
-                                  cells: effectiveRows[index],
-                                  columnCount: columnCount,
-                                  rowIndex: index,
-                                  readOnly: readOnly,
-                                  rowCount: effectiveRows.length,
-                                  activeRowIndex: activeRowIndex,
-                                  activeColumnIndex: activeColumnIndex,
-                                  alignments: sourceAlignments,
-                                ),
-                            ],
-                          ),
+                          ],
                         ),
                       ),
                     ),
+                  ),
                   ),
                   if (showControls)
                     ..._buildControlOverlays(
@@ -4679,15 +4670,13 @@ class _TableCellContentState extends State<_TableCellContent> {
     );
     final activeCellBackground = markdownTheme.tableActiveCellBackground;
     final cursorColor = _effectiveCursorColor(context, editorTheme);
-    final previewPadding = markdownTheme.scaleSurfaceInsets(
+    // Unified idle/edit padding so activating a cell does not jump layout.
+    final cellPadding = markdownTheme.scaleSurfaceInsets(
       const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
     );
-    final editPadding = markdownTheme.scaleSurfaceInsets(
-      const EdgeInsets.only(left: 12, right: 12, top: 3, bottom: 3),
-    );
-    final inputPadding = markdownTheme.scaleSurfaceInsets(
-      const EdgeInsets.symmetric(vertical: 6),
-    );
+    final previewPadding = cellPadding;
+    final editPadding = cellPadding;
+    final inputPadding = EdgeInsets.zero;
 
     if (widget.readOnly) {
       return MouseRegion(

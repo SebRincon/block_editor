@@ -25,6 +25,137 @@ Iterable<TextSpan> flattenTextSpan(TextSpan span) sync* {
 }
 
 void main() {
+  group('resolveCodeFenceMetrics', () {
+    test('line numbers share base height and generic mono family', () {
+      const editor = BlockEditorThemeData(
+        background: Color(0xFF000000),
+        foreground: Color(0xFFFFFFFF),
+        muted: Color(0xFF111111),
+        mutedForeground: Color(0xFF888888),
+        border: Color(0xFF333333),
+        popover: Color(0xFF000000),
+        popoverForeground: Color(0xFFFFFFFF),
+        primary: Color(0xFF3B82F6),
+        primaryForeground: Color(0xFFFFFFFF),
+        accent: Color(0xFF222222),
+        accentForeground: Color(0xFFFFFFFF),
+        destructive: Color(0xFFEF4444),
+        ring: Color(0xFF3B82F6),
+        selection: Color(0x663B82F6),
+        cursor: Color(0xFF3B82F6),
+        inlineCodeBackground: Color(0xFF111111),
+        variable: Color(0xFF3B82F6),
+        tag: Color(0xFF3B82F6),
+        radiusXs: 2,
+        radiusSm: 4,
+        radiusMd: 8,
+        radiusLg: 12,
+        paragraphStyle: TextStyle(fontSize: 16),
+        heading1Style: TextStyle(fontSize: 32),
+        heading2Style: TextStyle(fontSize: 26),
+        heading3Style: TextStyle(fontSize: 22),
+        smallStyle: TextStyle(fontSize: 14),
+        xSmallStyle: TextStyle(fontSize: 12),
+        inlineCodeStyle: TextStyle(fontFamily: 'monospace', fontSize: 14),
+        monoStyle: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 13,
+          height: 1.45,
+        ),
+        mutedStyle: TextStyle(fontSize: 14),
+      );
+      // Minimal markdown theme via a MaterialApp tree is heavy; build metrics
+      // with a synthetic markdown theme through defaults would need context.
+      // Exercise the pure resolver with host style instead.
+      final metrics = resolveCodeFenceMetrics(
+        editorTheme: editor,
+        markdownTheme: MarkdownDocumentThemeData(
+          maxContentWidth: 800,
+          pagePadding: EdgeInsets.zero,
+          blockSpacingScale: 1,
+          surfacePaddingScale: 1,
+          paragraphStyle: const TextStyle(fontSize: 16),
+          heading1Style: const TextStyle(fontSize: 32),
+          heading2Style: const TextStyle(fontSize: 26),
+          heading3Style: const TextStyle(fontSize: 22),
+          heading4Style: const TextStyle(fontSize: 18),
+          heading5Style: const TextStyle(fontSize: 16),
+          heading6Style: const TextStyle(fontSize: 14),
+          listMarkerStyle: const TextStyle(fontSize: 16),
+          listIndentWidth: 28,
+          listMarkerWidth: 28,
+          bulletListMarkerVerticalOffset: 0,
+          numberedListMarkerVerticalOffset: 0,
+          todoMarkerVerticalOffset: 0,
+          quoteStyle: const TextStyle(fontSize: 16),
+          quoteBorder: const Color(0xFF333333),
+          inlineCodeStyle: const TextStyle(fontFamily: 'GeistMono'),
+          inlineCodeBackground: const Color(0xFF111111),
+          inlineCodeForeground: const Color(0xFFFFFFFF),
+          linkColor: const Color(0xFF3B82F6),
+          wikiLinkColor: const Color(0xFF3B82F6),
+          wikiLinkBackground: const Color(0x223B82F6),
+          embedBackground: const Color(0x223B82F6),
+          highlightBackground: const Color(0x22F59E0B),
+          highlightForeground: const Color(0xFFFFFFFF),
+          footnoteColor: const Color(0xFF888888),
+          footnoteBackground: const Color(0xFF111111),
+          tableBorder: const Color(0xFF333333),
+          tableHeaderBackground: const Color(0xFF111111),
+          tableCellStyle: const TextStyle(fontSize: 14),
+          tableHeaderStyle: const TextStyle(fontSize: 13),
+          tableActiveCellBackground: const Color(0xFF111111),
+          codeBlockBackground: const Color(0xFF111111),
+          codeBlockBorder: const Color(0xFF333333),
+          codeBlockForeground: const Color(0xFFFFFFFF),
+          codeBlockMutedForeground: const Color(0xFF888888),
+          calloutTextStyle: const TextStyle(fontSize: 15),
+          calloutTitleStyle: const TextStyle(fontSize: 14),
+          infoCallout: const MarkdownCalloutTone(
+            accent: Color(0xFF3B82F6),
+            background: Color(0xFF111111),
+            border: Color(0xFF3B82F6),
+            iconBackground: Color(0x223B82F6),
+          ),
+          warningCallout: const MarkdownCalloutTone(
+            accent: Color(0xFFF59E0B),
+            background: Color(0xFF111111),
+            border: Color(0xFFF59E0B),
+            iconBackground: Color(0x22F59E0B),
+          ),
+          errorCallout: const MarkdownCalloutTone(
+            accent: Color(0xFFEF4444),
+            background: Color(0xFF111111),
+            border: Color(0xFFEF4444),
+            iconBackground: Color(0x22EF4444),
+          ),
+          successCallout: const MarkdownCalloutTone(
+            accent: Color(0xFF16A34A),
+            background: Color(0xFF111111),
+            border: Color(0xFF16A34A),
+            iconBackground: Color(0x2216A34A),
+          ),
+          neutralCallout: const MarkdownCalloutTone(
+            accent: Color(0xFF888888),
+            background: Color(0xFF111111),
+            border: Color(0xFF888888),
+            iconBackground: Color(0x22888888),
+          ),
+        ),
+      );
+      expect(metrics.baseStyle.fontFamily, 'monospace');
+      expect(metrics.lineNumberStyle.height, metrics.baseStyle.height);
+      expect(metrics.lineNumberStyle.fontSize, metrics.baseStyle.fontSize);
+      expect(metrics.baseStyle.fontFamily, isNot('Cascadia Mono'));
+      expect(metrics.baseStyle.fontFamily, isNot('JetBrainsMono'));
+      expect(metrics.baseStyle.fontFamilyFallback, isNot(contains('Cascadia')));
+      expect(
+        metrics.baseStyle.fontFamilyFallback,
+        isNot(contains('JetBrains Mono')),
+      );
+    });
+  });
+
   group('CodeBlock — plugin contract', () {
     test('blockType is code', () {
       expect(CodeBlock().blockType, BlockTypes.code);

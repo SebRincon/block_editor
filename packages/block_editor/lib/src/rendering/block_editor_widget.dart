@@ -826,6 +826,11 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _embeddedInputFocusDepth > 0) return;
+      // Escape (and other unfocus paths) from table/code fields should return
+      // keyboard ownership to the root block editor, not leave focus nowhere.
+      if (!_focusNode.hasFocus) {
+        _focusNode.requestFocus();
+      }
       if (_focusNode.hasFocus) _openIMEConnection();
     });
   }

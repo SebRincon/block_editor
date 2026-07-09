@@ -26,6 +26,9 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Typing over an expanded selection now replaces the selection instead of a
   no-op (`insertCharacter`)
+- Escape unfocuses embedded table cells / code fences so the root editor can
+  reclaim keyboard focus
+- Code fence selection/cursor colors honor host `BlockEditorScope` overrides
 
 ## Unreleased — 2026-05-08
 

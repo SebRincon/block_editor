@@ -109,12 +109,16 @@ InputDecoration _embeddedCodeInputDecoration() {
 }
 
 TextSelectionThemeData _embeddedCodeSelectionTheme(
+  BuildContext context,
   BlockEditorThemeData editorTheme,
 ) {
+  final scope = BlockEditorScope.maybeOf(context);
+  final cursor = scope?.cursorColor ?? editorTheme.cursor;
+  final selection = scope?.selectionColor ?? editorTheme.selection;
   return TextSelectionThemeData(
-    cursorColor: editorTheme.cursor,
-    selectionColor: editorTheme.selection,
-    selectionHandleColor: editorTheme.cursor,
+    cursorColor: cursor,
+    selectionColor: selection,
+    selectionHandleColor: cursor,
   );
 }
 
@@ -354,6 +358,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                   ),
                                   TextSelectionTheme(
                                     data: _embeddedCodeSelectionTheme(
+                                      context,
                                       editorTheme,
                                     ),
                                     child: TextField(
@@ -369,7 +374,11 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                       // shared style/height keep overlay
                                       // alignment (W1 contract).
                                       strutStyle: metrics.strutStyle,
-                                      cursorColor: editorTheme.cursor,
+                                      cursorColor:
+                                          BlockEditorScope.maybeOf(
+                                            context,
+                                          )?.cursorColor ??
+                                          editorTheme.cursor,
                                       decoration:
                                           _embeddedCodeInputDecoration(),
                                       onChanged: _handleChanged,

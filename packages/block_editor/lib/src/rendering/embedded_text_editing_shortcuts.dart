@@ -88,6 +88,16 @@ KeyEventResult handleEmbeddedTextEditingShortcut(
     return KeyEventResult.handled;
   }
 
+  // Escape exits the embedded field so the root block editor can reclaim
+  // focus (table cells, code fences, mermaid/math source panes).
+  if (!primaryPressed &&
+      !altPressed &&
+      !shiftPressed &&
+      key == LogicalKeyboardKey.escape) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    return KeyEventResult.handled;
+  }
+
   if (!primaryPressed && !altPressed) {
     if (key == LogicalKeyboardKey.home) {
       _moveTo(

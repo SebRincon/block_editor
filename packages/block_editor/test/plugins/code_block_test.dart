@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:block_editor/block_editor.dart';
+import 'package:shadcn_flutter/shadcn_flutter.dart' as shadcn;
 
 Widget wrap(Widget child) {
   return MaterialApp(
@@ -25,6 +27,36 @@ Iterable<TextSpan> flattenTextSpan(TextSpan span) sync* {
 }
 
 void main() {
+  group('document mono under shadcn Theme', () {
+    testWidgets('defaults use GeistMono from Typography.geist', (tester) async {
+      late MarkdownDocumentThemeData markdownTheme;
+      late BlockEditorThemeData editorTheme;
+      await tester.pumpWidget(
+        shadcn.ShadcnApp(
+          theme: const shadcn.ThemeData(
+            typography: shadcn.Typography.geist(),
+          ),
+          home: Builder(
+            builder: (context) {
+              editorTheme = BlockEditorThemeData.fromContext(context);
+              markdownTheme = MarkdownDocumentThemeData.defaults(context);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      expect(editorTheme.monoStyle.fontFamily, contains('Geist'));
+      expect(markdownTheme.inlineCodeStyle.fontFamily, contains('Geist'));
+      final metrics = resolveCodeFenceMetrics(
+        editorTheme: editorTheme,
+        markdownTheme: markdownTheme,
+      );
+      expect(metrics.baseStyle.fontFamily, contains('Geist'));
+      expect(metrics.baseStyle.fontFamily, isNot('Cascadia Mono'));
+      expect(metrics.baseStyle.fontFamily, isNot('JetBrainsMono'));
+    });
+  });
+
   group('resolveCodeFenceMetrics', () {
     test('line numbers share base height and generic mono family', () {
       const editor = BlockEditorThemeData(
@@ -509,6 +541,72 @@ void main() {
         ),
       );
       expect(find.text('plaintext'), findsOneWidget);
+    });
+
+    testWidgets('uses host selection and cursor colors from scope', (
+      tester,
+    ) async {
+      const hostCursor = Color(0xFF00FF88);
+      const hostSelection = Color(0x6600FF88);
+      await tester.pumpWidget(
+        wrap(
+          BlockEditorScope(
+            cursorColor: hostCursor,
+            selectionColor: hostSelection,
+            child: Builder(
+              builder: (context) {
+                return CodeBlock().build(
+                  codeNode(code: 'x = 1;'),
+                  EditorSelection.none,
+                  (_) {},
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final field = tester.widget<TextField>(
+        find.widgetWithText(TextField, 'x = 1;'),
+      );
+      expect(field.cursorColor, hostCursor);
+      final theme = tester.widget<TextSelectionTheme>(
+        find.ancestor(
+          of: find.widgetWithText(TextField, 'x = 1;'),
+          matching: find.byType(TextSelectionTheme),
+        ),
+      );
+      expect(theme.data.selectionColor, hostSelection);
+      expect(theme.data.cursorColor, hostCursor);
+    });
+
+    testWidgets('Escape unfocuses the embedded code field', (tester) async {
+      await tester.pumpWidget(
+        wrap(
+          BlockEditorScope(
+            child: Builder(
+              builder: (context) {
+                return CodeBlock().build(
+                  codeNode(code: 'escape me'),
+                  EditorSelection.none,
+                  (_) {},
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final field = find.widgetWithText(TextField, 'escape me');
+      await tester.tap(field);
+      await tester.pump();
+      final fieldFocus = tester.widget<TextField>(field).focusNode!;
+      expect(fieldFocus.hasFocus, isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump();
+
+      expect(fieldFocus.hasFocus, isFalse);
     });
   });
 }

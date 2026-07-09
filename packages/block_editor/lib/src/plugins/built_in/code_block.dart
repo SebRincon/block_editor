@@ -252,10 +252,13 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   @override
   Widget build(BuildContext context) {
     final scope = BlockEditorScope.maybeOf(context);
+    // Build body first so the host highlighter can create its per-block
+    // adapter/listenable, then re-subscribe if one appears after the first
+    // highlight call (cold TextMate path).
+    final content = _buildFenceBody(context, scope);
     final highlightListenable = scope?.sourceEditingConfig
         ?.highlightListenable
         ?.call(widget.node.id);
-    final content = _buildFenceBody(context, scope);
     if (highlightListenable == null) return content;
     return ListenableBuilder(
       listenable: highlightListenable,

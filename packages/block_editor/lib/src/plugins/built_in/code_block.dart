@@ -327,6 +327,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                 color: markdownTheme.codeBlockMutedForeground,
                               ),
                               textHeightBehavior: metrics.textHeightBehavior,
+                              strutStyle: metrics.strutStyle,
                             ),
                           ),
                         ),
@@ -363,6 +364,10 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                       keyboardType: TextInputType.multiline,
                                       textInputAction: TextInputAction.newline,
                                       style: transparentTextStyle,
+                                      // TextField has no textHeightBehavior
+                                      // param on this Flutter line; strut +
+                                      // shared style/height keep overlay
+                                      // alignment (W1 contract).
                                       strutStyle: metrics.strutStyle,
                                       cursorColor: editorTheme.cursor,
                                       decoration:

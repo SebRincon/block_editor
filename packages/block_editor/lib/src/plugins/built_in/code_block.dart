@@ -35,8 +35,10 @@ final class CodeFenceMetrics {
 
 /// Resolves mono style + layout metrics for fenced code blocks.
 ///
-/// Resolution order: host [hostStyle] → [config] overrides → theme mono →
-/// generic monospace.
+/// Font **family** prefers host mono (IDE code editor stack). Font **size** and
+/// line height match the document body ([MarkdownDocumentThemeData.paragraphStyle])
+/// so fenced text reads at the same scale as surrounding prose — not the
+/// denser source-mode editor size.
 CodeFenceMetrics resolveCodeFenceMetrics({
   required BlockEditorThemeData editorTheme,
   required MarkdownDocumentThemeData markdownTheme,
@@ -44,6 +46,7 @@ CodeFenceMetrics resolveCodeFenceMetrics({
   CodeBlockConfig? config,
 }) {
   final themeMono = editorTheme.monoStyle;
+  final body = markdownTheme.paragraphStyle;
   final fontFamily =
       hostStyle?.fontFamily ??
       config?.fontFamily ??
@@ -54,9 +57,11 @@ CodeFenceMetrics resolveCodeFenceMetrics({
       config?.fontFamilyFallback ??
       themeMono.fontFamilyFallback ??
       const <String>['monospace'];
+  // Body size first — config may still force a size; host mono size is ignored
+  // so IDE source density (e.g. 13px) does not shrink markdown fences.
   final fontSize =
-      hostStyle?.fontSize ?? config?.fontSize ?? themeMono.fontSize ?? 13.0;
-  final height = hostStyle?.height ?? themeMono.height ?? 1.45;
+      config?.fontSize ?? body.fontSize ?? hostStyle?.fontSize ?? 16.0;
+  final height = body.height ?? hostStyle?.height ?? themeMono.height ?? 1.58;
   final baseStyle = (hostStyle ?? themeMono).copyWith(
     fontFamily: fontFamily,
     fontFamilyFallback: fontFamilyFallback,
@@ -114,7 +119,11 @@ TextSelectionThemeData _embeddedCodeSelectionTheme(
 ) {
   final scope = BlockEditorScope.maybeOf(context);
   final cursor = scope?.cursorColor ?? editorTheme.cursor;
-  final selection = scope?.selectionColor ?? editorTheme.selection;
+  // Dual-layer fence paints glyphs above the field; keep selection readable
+  // if a host still stacks layers the other way or paints span backgrounds.
+  final selection = blockEditorSelectionFill(
+    scope?.selectionColor ?? editorTheme.selection,
+  );
   return TextSelectionThemeData(
     cursorColor: cursor,
     selectionColor: selection,
@@ -345,17 +354,11 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                             )
                           : Material(
                               color: Colors.transparent,
+                              // Field under glyphs: selection paints under
+                              // Text.rich so highlights never wash out tokens.
                               child: Stack(
                                 alignment: AlignmentDirectional.topStart,
                                 children: [
-                                  IgnorePointer(
-                                    child: Text.rich(
-                                      highlightedCode,
-                                      textHeightBehavior:
-                                          metrics.textHeightBehavior,
-                                      strutStyle: metrics.strutStyle,
-                                    ),
-                                  ),
                                   TextSelectionTheme(
                                     data: _embeddedCodeSelectionTheme(
                                       context,
@@ -379,9 +382,28 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                             context,
                                           )?.cursorColor ??
                                           editorTheme.cursor,
+                                      // Match body caret height (stable size).
+                                      cursorHeight:
+                                          (markdownTheme
+                                                  .paragraphStyle
+                                                  .fontSize ??
+                                              16) *
+                                          (markdownTheme
+                                                  .paragraphStyle
+                                                  .height ??
+                                              1.58),
+                                      cursorWidth: 2,
                                       decoration:
                                           _embeddedCodeInputDecoration(),
                                       onChanged: _handleChanged,
+                                    ),
+                                  ),
+                                  IgnorePointer(
+                                    child: Text.rich(
+                                      highlightedCode,
+                                      textHeightBehavior:
+                                          metrics.textHeightBehavior,
+                                      strutStyle: metrics.strutStyle,
                                     ),
                                   ),
                                 ],

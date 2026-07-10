@@ -55,20 +55,20 @@ TextStyle _sourceEditorTextStyle(
   )?.sourceEditingConfig?.textStyle;
   final editorTheme = BlockEditorThemeData.fromContext(context);
   final themeMono = editorTheme.monoStyle;
+  final body = markdownTheme.paragraphStyle;
   final base =
       configuredStyle ??
       themeMono.copyWith(
         fontFamily: themeMono.fontFamily ?? 'monospace',
         fontFamilyFallback:
             themeMono.fontFamilyFallback ?? const <String>['monospace'],
-        fontSize: themeMono.fontSize ?? 13,
-        height: themeMono.height ?? 1.45,
         letterSpacing: 0,
       );
+  // Match prose body size; keep mono family from host/theme.
   return base.copyWith(
     color: base.color ?? markdownTheme.codeBlockForeground,
-    fontSize: base.fontSize ?? 13,
-    height: base.height ?? 1.45,
+    fontSize: body.fontSize ?? base.fontSize ?? 16,
+    height: body.height ?? base.height ?? 1.58,
     letterSpacing: 0,
   );
 }
@@ -104,7 +104,9 @@ TextSelectionThemeData _embeddedTextSelectionTheme(
   BlockEditorThemeData editorTheme,
 ) {
   final cursor = _effectiveCursorColor(context, editorTheme);
-  final selection = _effectiveSelectionColor(context, editorTheme);
+  final selection = blockEditorSelectionFill(
+    _effectiveSelectionColor(context, editorTheme),
+  );
   return TextSelectionThemeData(
     cursorColor: cursor,
     selectionColor: selection,

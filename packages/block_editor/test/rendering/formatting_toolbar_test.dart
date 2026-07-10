@@ -101,8 +101,11 @@ void main() {
 
       ctrl.collapseSelection('a', 3);
       await tester.pump();
+      // OverlayPortal hide can settle on the next frame.
+      await tester.pump();
 
       expect(find.byType(FormattingToolbar), findsNothing);
+      expect(find.byIcon(Icons.format_bold), findsNothing);
     });
   });
 

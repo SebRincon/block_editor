@@ -12,8 +12,14 @@ Widget wrap(Widget child) {
 Finder findHighlightPaint() {
   return find.byWidgetPredicate(
     (widget) =>
-        widget is CustomPaint && widget.painter is SelectionHighlightPainter,
+        widget is CustomPaint &&
+        widget.foregroundPainter is SelectionHighlightPainter,
   );
+}
+
+SelectionHighlightPainter highlightPainterOf(WidgetTester tester) {
+  final customPaint = tester.widget<CustomPaint>(findHighlightPaint());
+  return customPaint.foregroundPainter! as SelectionHighlightPainter;
 }
 
 void main() {
@@ -30,9 +36,7 @@ void main() {
         ),
       );
       expect(findHighlightPaint(), findsOneWidget);
-      final customPaint = tester.widget<CustomPaint>(findHighlightPaint());
-      final painter = customPaint.painter! as SelectionHighlightPainter;
-      expect(painter.isCovered, isFalse);
+      expect(highlightPainterOf(tester).isCovered, isFalse);
       expect(find.text('block content'), findsOneWidget);
     });
 
@@ -48,6 +52,7 @@ void main() {
         ),
       );
       expect(findHighlightPaint(), findsOneWidget);
+      expect(highlightPainterOf(tester).isCovered, isTrue);
       expect(find.text('block content'), findsOneWidget);
     });
   });
@@ -61,8 +66,7 @@ void main() {
           const BlockSelectionOverlay(isCovered: true, child: Text('content')),
         ),
       );
-      final customPaint = tester.widget<CustomPaint>(findHighlightPaint());
-      final painter = customPaint.painter! as SelectionHighlightPainter;
+      final painter = highlightPainterOf(tester);
       expect(painter.color, const Color(0x663B82F6));
       expect(painter.isCovered, isTrue);
     });
@@ -77,8 +81,7 @@ void main() {
           ),
         ),
       );
-      final customPaint = tester.widget<CustomPaint>(findHighlightPaint());
-      final painter = customPaint.painter! as SelectionHighlightPainter;
+      final painter = highlightPainterOf(tester);
       expect(painter.color, const Color(0x44FF0000));
       expect(painter.isCovered, isTrue);
     });

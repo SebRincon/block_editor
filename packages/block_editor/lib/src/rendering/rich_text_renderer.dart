@@ -5,12 +5,20 @@ import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
 
+/// Ensures a selection fill leaves glyphs readable when used as a span
+/// background (opaque host colors from code editors are capped).
+Color blockEditorSelectionFill(Color color, {double opaqueCap = 0.38}) {
+  if (color.a > 0 && color.a < 1.0) return color;
+  return color.withValues(alpha: opaqueCap);
+}
+
 /// Converts a [TextDelta] into an inline-styled [Text.rich] widget.
 ///
 /// When [CursorColorScope] is present and [selection] is a [CollapsedSelection]
-/// for [blockId], a blinking caret is painted over the same [Text.rich] widget
-/// that renders the text. Cursor measurement uses the same span tree and paint
-/// box as the rendered text, so font metrics and wrapping stay aligned.
+/// for [blockId], a solid caret is painted over the same [Text.rich] widget
+/// that renders the text. Caret **height follows the block base style**
+/// (paragraph, H2, H3, …) so it aligns with that line’s metrics, without
+/// jumping for inline styles (bold/code) inside the same block.
 ///
 /// Markdown links and wiki links are tappable when the host supplies
 /// [BlockEditorScope.onInlineLinkActivated].
@@ -156,6 +164,13 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     final effectiveCursorWidth = scope?.cursorWidth ?? widget.cursorWidth;
     final cursorOff = (sel).point.offset;
     final cursorAffinity = sel.point.affinity;
+    // Match this block's type scale (H2/H3 taller, body shorter). Do not use
+    // per-glyph full height so bold/inline-code mid-line does not resize it.
+    final caretHeight = _caretHeightForStyle(
+      effectiveBase,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -170,6 +185,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
             cursorAffinity: cursorAffinity,
             cursorColor: activeCursorColor,
             cursorWidth: effectiveCursorWidth,
+            cursorHeight: caretHeight,
             textWidth: textWidth,
             textAlign: widget.textAlign,
             textDirection: textDirection,
@@ -191,8 +207,9 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     var offset = 0;
 
     final selRange = _resolvedSelectionRange();
-    final activeSelectionColor =
-        widget.selectionColor ?? editorTheme.selection;
+    final activeSelectionColor = blockEditorSelectionFill(
+      widget.selectionColor ?? editorTheme.selection,
+    );
 
     for (final op in widget.delta.ops) {
       if (op is VariableOp) {
@@ -339,7 +356,9 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       );
       var style = _spanStyle(selected, markdownTheme, baseStyle);
       style = style.copyWith(
-        backgroundColor: widget.selectionColor ?? editorTheme.selection,
+        backgroundColor: blockEditorSelectionFill(
+          widget.selectionColor ?? editorTheme.selection,
+        ),
       );
       result.add(
         TextSpan(
@@ -612,6 +631,21 @@ class _RichTextRendererState extends State<RichTextRenderer> {
   }
 }
 
+/// Line height for the caret from the block's base [style].
+double _caretHeightForStyle(
+  TextStyle style, {
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+}) {
+  final painter = TextPainter(
+    text: TextSpan(text: 'Hg', style: style),
+    textDirection: textDirection,
+    textScaler: textScaler,
+    textHeightBehavior: blockEditorTextHeightBehavior,
+  )..layout();
+  return painter.preferredLineHeight;
+}
+
 class _InlineCursorPainter extends CustomPainter {
   _InlineCursorPainter({
     required this.delta,
@@ -622,6 +656,7 @@ class _InlineCursorPainter extends CustomPainter {
     required this.cursorAffinity,
     required this.cursorColor,
     required this.cursorWidth,
+    required this.cursorHeight,
     required this.textWidth,
     required this.textAlign,
     required this.textDirection,
@@ -636,6 +671,7 @@ class _InlineCursorPainter extends CustomPainter {
   final TextAffinity cursorAffinity;
   final Color cursorColor;
   final double cursorWidth;
+  final double cursorHeight;
   final double textWidth;
   final TextAlign textAlign;
   final TextDirection textDirection;
@@ -666,17 +702,18 @@ class _InlineCursorPainter extends CustomPainter {
       offset: clampedOffset,
       affinity: cursorAffinity,
     );
-    final caretPrototype = Rect.fromLTWH(
-      0,
-      0,
-      cursorWidth,
-      painter.preferredLineHeight,
-    );
+    // Prototype height must match the drawn caret so Flutter's caret origin
+    // aligns with the painted bar (short body caret on tall H2/H3 was off).
+    final caretPrototype = Rect.fromLTWH(0, 0, cursorWidth, cursorHeight);
     final caretOffset = painter.getOffsetForCaret(position, caretPrototype);
-    final caretHeight = painter.getFullHeightForCaret(position, caretPrototype);
 
     canvas.drawRect(
-      Rect.fromLTWH(caretOffset.dx, caretOffset.dy, cursorWidth, caretHeight),
+      Rect.fromLTWH(
+        caretOffset.dx,
+        caretOffset.dy,
+        cursorWidth,
+        cursorHeight,
+      ),
       Paint()
         ..color = cursorColor
         ..style = PaintingStyle.fill,
@@ -689,6 +726,7 @@ class _InlineCursorPainter extends CustomPainter {
       old.cursorAffinity != cursorAffinity ||
       old.cursorColor != cursorColor ||
       old.cursorWidth != cursorWidth ||
+      old.cursorHeight != cursorHeight ||
       old.delta != delta ||
       old.textSpan != textSpan ||
       old.baseStyle != baseStyle ||

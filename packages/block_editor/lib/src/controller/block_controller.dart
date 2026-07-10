@@ -106,6 +106,10 @@ final class BlockController {
   final _blockStreamControllers = <String, StreamController<BlockNode>>{};
   EditorSelection _selection = EditorSelection.none;
 
+  /// Nested depth for [runBatch]. While non-zero, mutations do not push
+  /// additional undo snapshots (the outer batch already captured one).
+  int _batchDepth = 0;
+
   /// Emits a [DocumentChange] on every structural document mutation.
   ///
   /// Selection changes do not appear on this stream. Subscribe to
@@ -166,9 +170,32 @@ final class BlockController {
   }
 
   void _pushSnapshot() {
+    // Mid-batch mutations share the snapshot taken by [runBatch].
+    if (_batchDepth > 0) return;
     _undoStack.add(_document);
     if (_undoStack.length > _maxUndoSteps + 1) _undoStack.removeAt(0);
     _redoStack.clear();
+  }
+
+  /// Runs [body] as a single undoable unit.
+  ///
+  /// Nested [runBatch] calls nest safely: only the outermost batch pushes a
+  /// snapshot. Use for paste, multi-block transforms, and other compound
+  /// edits that must undo atomically.
+  void runBatch(void Function() body) {
+    final isOuter = _batchDepth == 0;
+    if (isOuter) {
+      // Force a snapshot even though depth will suppress later pushes.
+      _undoStack.add(_document);
+      if (_undoStack.length > _maxUndoSteps + 1) _undoStack.removeAt(0);
+      _redoStack.clear();
+    }
+    _batchDepth++;
+    try {
+      body();
+    } finally {
+      _batchDepth--;
+    }
   }
 
   void _emit(DocumentChange change) {

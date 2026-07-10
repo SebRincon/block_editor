@@ -176,6 +176,12 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   bool _selectionDragActive = false;
   int _embeddedInputFocusDepth = 0;
 
+  /// Multi-click tracking for double-click word / triple-click block select.
+  DateTime? _lastClickAt;
+  Offset? _lastClickPosition;
+  int _clickCount = 0;
+  DateTime? _multiClickSelectionAt;
+
   ScrollController get _scrollController =>
       widget.scrollController ?? _internalScrollController!;
 
@@ -343,21 +349,91 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
   void _handleSelectionPointerDown(PointerDownEvent event) {
     if (widget.readOnly) return;
+    // Code/table TextFields own intra-block selection; do not start a
+    // document drag while an embedded editor is focused.
+    if (_embeddedInputFocusDepth > 0) return;
     if ((event.buttons & kPrimaryButton) == 0) return;
-    final anchor = _selectionPointAtGlobal(
+    final point = _selectionPointAtGlobal(
       event.position,
       requireTextHit: true,
     );
-    if (anchor == null) return;
+    if (point == null) return;
+    // Never anchor a document drag on a structural block — those surfaces
+    // use their own TextField selection for word/range picks.
+    final pointNode = widget.controller.document.findById(point.blockId);
+    if (pointNode != null && _usesBlockLevelSelection(pointNode.type)) {
+      return;
+    }
+
+    final now = DateTime.now();
+    final lastAt = _lastClickAt;
+    final lastPos = _lastClickPosition;
+    final isMultiClick =
+        lastAt != null &&
+        lastPos != null &&
+        now.difference(lastAt) < const Duration(milliseconds: 450) &&
+        (lastPos - event.position).distance < 8;
+    _clickCount = isMultiClick ? (_clickCount + 1).clamp(1, 3) : 1;
+    _lastClickAt = now;
+    _lastClickPosition = event.position;
+
+    // Shift+click extends from the existing caret / selection anchor.
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final existing = widget.controller.selection;
+      final SelectionPoint? extendAnchor = switch (existing) {
+        final CollapsedSelection collapsed => collapsed.point,
+        final ExpandedSelection expanded => expanded.anchor,
+        _ => null,
+      };
+      if (extendAnchor != null) {
+        widget.controller.updateSelection(
+          ExpandedSelection(anchor: extendAnchor, focus: point),
+        );
+        _focusNode.requestFocus();
+        _selectionPointer = event.pointer;
+        _selectionPointerStart = event.position;
+        _selectionDragAnchor = extendAnchor;
+        _selectionDragActive = true;
+        return;
+      }
+    }
+
+    // Double-click → word, triple-click → whole block (VS Code / Notion).
+    if (_clickCount == 2) {
+      _ops.selectWordAt(point.blockId, point.offset);
+      _multiClickSelectionAt = now;
+      _focusNode.requestFocus();
+      _selectionPointer = event.pointer;
+      _selectionPointerStart = event.position;
+      _selectionDragAnchor = point;
+      _selectionDragActive = false;
+      return;
+    }
+    if (_clickCount >= 3) {
+      _ops.selectBlockContents(point.blockId);
+      _multiClickSelectionAt = now;
+      _focusNode.requestFocus();
+      _selectionPointer = event.pointer;
+      _selectionPointerStart = event.position;
+      _selectionDragAnchor = point;
+      _selectionDragActive = false;
+      return;
+    }
+
     _selectionPointer = event.pointer;
     _selectionPointerStart = event.position;
-    _selectionDragAnchor = anchor;
+    _selectionDragAnchor = point;
     _selectionDragActive = false;
   }
 
   void _handleSelectionPointerMove(PointerMoveEvent event) {
     if (widget.readOnly) return;
     if (event.pointer != _selectionPointer) return;
+    // If the user focused a code/table field mid-gesture, yield to it.
+    if (_embeddedInputFocusDepth > 0) {
+      _clearSelectionDrag();
+      return;
+    }
     if ((event.buttons & kPrimaryButton) == 0) {
       _clearSelectionDrag();
       return;
@@ -376,6 +452,17 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     );
     if (focus == null) return;
 
+    // Same-block drag on a structural surface is never a document selection —
+    // the embedded field handles partial ranges. Multi-block inclusion of
+    // structural blocks still works when the anchor is prose.
+    if (anchor.blockId == focus.blockId) {
+      final node = widget.controller.document.findById(anchor.blockId);
+      if (node != null && _usesBlockLevelSelection(node.type)) {
+        _clearSelectionDrag();
+        return;
+      }
+    }
+
     _selectionDragActive = true;
     _focusNode.requestFocus();
     if (anchor.blockId == focus.blockId && anchor.offset == focus.offset) {
@@ -393,7 +480,22 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   void _handleSelectionPointerUp(PointerUpEvent event) {
-    if (event.pointer == _selectionPointer) _clearSelectionDrag();
+    if (event.pointer != _selectionPointer) return;
+    // Single click without drag: place caret and take keyboard focus so
+    // Cmd/Shift arrows work immediately (same as VS Code).
+    if (!_selectionDragActive &&
+        _selectionDragAnchor != null &&
+        _clickCount == 1 &&
+        !HardwareKeyboard.instance.isShiftPressed) {
+      final anchor = _selectionDragAnchor!;
+      widget.controller.collapseSelection(
+        anchor.blockId,
+        anchor.offset,
+        affinity: anchor.affinity,
+      );
+      _focusNode.requestFocus();
+    }
+    _clearSelectionDrag();
   }
 
   void _handleSelectionPointerCancel(PointerCancelEvent event) {
@@ -405,6 +507,12 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     _selectionPointerStart = null;
     _selectionDragAnchor = null;
     _selectionDragActive = false;
+  }
+
+  bool get _shouldIgnoreTapCollapse {
+    final at = _multiClickSelectionAt;
+    if (at == null) return false;
+    return DateTime.now().difference(at) < const Duration(milliseconds: 500);
   }
 
   void _showSlashMenu({required String blockId, required int triggerOffset}) {
@@ -772,6 +880,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     if (widget.readOnly) return;
     switch (event) {
       case TapEvent():
+        // Multi-click word/block select already handled the gesture; ignore
+        // the follow-up GestureDetector onTap so it does not collapse.
+        if (_shouldIgnoreTapCollapse) return;
         final offset = event.offset < 0 ? 0 : event.offset;
         widget.controller.collapseSelection(
           event.blockId,
@@ -1112,24 +1223,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     if (!mounted) return;
     final text = data?.text;
     if (text == null || text.isEmpty) return;
-    _insertPlainText(text);
+    // Single undo unit + Markdown-aware block insert (no char-by-char).
+    _ops.pasteText(text);
     _syncIMEState();
-  }
-
-  void _insertPlainText(String text) {
-    final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    if (normalized.isEmpty) return;
-    if (widget.controller.selection is ExpandedSelection) {
-      _ops.delete();
-    }
-    for (final rune in normalized.runes) {
-      final character = String.fromCharCode(rune);
-      if (character == '\n') {
-        _ops.insertNewline();
-      } else {
-        _ops.insertCharacter(character);
-      }
-    }
   }
 
   String? _selectedClipboardText() {
@@ -1373,9 +1469,35 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }) {
     _RichTextRendererEntry? bestEntry;
     String? bestBlockId;
+    BlockNode? bestStructural;
+    RenderBox? bestStructuralBox;
     var bestScore = double.infinity;
 
     for (final block in widget.controller.document.flatten()) {
+      // Code / table / media have no primary RichTextRenderer. Include them
+      // only while *extending* a document drag (requireTextHit: false) so
+      // multi-block spans can wash the whole fence/table. Never on the
+      // initial down hit — that would steal word selection from the
+      // embedded TextField (which only maps to 0 or end-of-block).
+      if (_usesBlockLevelSelection(block.type)) {
+        if (requireTextHit) continue;
+        final box =
+            _blockKeys[block.id]?.currentContext?.findRenderObject()
+                as RenderBox?;
+        if (box == null || !box.hasSize) continue;
+        final origin = box.localToGlobal(Offset.zero);
+        final rect = origin & box.size;
+        final score = _rectDistanceScore(globalPosition, rect);
+        if (score < bestScore) {
+          bestScore = score;
+          bestEntry = null;
+          bestBlockId = block.id;
+          bestStructural = block;
+          bestStructuralBox = box;
+        }
+        continue;
+      }
+
       final entry = _findRichTextRenderer(block.id);
       if (entry == null) continue;
       final box = entry.context.findRenderObject() as RenderBox?;
@@ -1392,11 +1514,46 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         bestScore = score;
         bestEntry = entry;
         bestBlockId = block.id;
+        bestStructural = null;
+        bestStructuralBox = null;
       }
     }
 
-    if (bestEntry == null || bestBlockId == null) return null;
+    if (bestBlockId == null) return null;
+    if (bestStructural != null && bestStructuralBox != null) {
+      return _selectionPointFromStructuralBlock(
+        bestStructural,
+        bestStructuralBox,
+        globalPosition,
+      );
+    }
+    if (bestEntry == null) return null;
     return _selectionPointFromRenderer(bestBlockId, bestEntry, globalPosition);
+  }
+
+  /// Maps a pointer over a structural block to a selection point.
+  ///
+  /// Top half → start of block content, bottom half → end, so dragging
+  /// through the block expands to the full surface (combined with
+  /// [_isFullyCovered] whole-block wash for multi-block spans).
+  SelectionPoint _selectionPointFromStructuralBlock(
+    BlockNode block,
+    RenderBox box,
+    Offset globalPosition,
+  ) {
+    final length = block.delta?.plainText.length ?? 0;
+    final local = box.globalToLocal(globalPosition);
+    final t = box.size.height <= 0
+        ? 0.0
+        : (local.dy / box.size.height).clamp(0.0, 1.0);
+    final offset = t < 0.5 ? 0 : length;
+    return SelectionPoint(
+      blockId: block.id,
+      offset: offset,
+      affinity: t < 0.5
+          ? TextAffinity.downstream
+          : TextAffinity.upstream,
+    );
   }
 
   double _rectDistanceScore(Offset point, Rect rect) {
@@ -1479,25 +1636,68 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     }
   }
 
+  /// Blocks that do not paint partial inline selection via [RichTextRenderer]
+  /// on their primary surface. Multi-block selection must wash the whole
+  /// block so code fences, tables, and media match surrounding prose.
+  bool _usesBlockLevelSelection(String type) {
+    switch (type) {
+      case BlockTypes.code:
+      case BlockTypes.table:
+      case BlockTypes.image:
+      case BlockTypes.video:
+      case BlockTypes.youtube:
+      case BlockTypes.file:
+      case BlockTypes.divider:
+      case BlockTypes.math:
+      case BlockTypes.mermaid:
+      case BlockTypes.rawMarkdown:
+      case BlockTypes.link:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   bool _isFullyCovered(String blockId) {
     final sel = widget.controller.selection;
     if (sel is! ExpandedSelection) return false;
     final covered = widget.controller.selectedBlockIds;
+    if (!covered.contains(blockId)) return false;
+
+    final node = widget.controller.document.findById(blockId);
+    if (node == null) return false;
+
+    // Intermediate blocks of a 3+ block span always get a full wash.
+    if (covered.length >= 3 &&
+        covered.sublist(1, covered.length - 1).contains(blockId)) {
+      return true;
+    }
+
+    // Structural blocks (code/table/media) have no partial inline highlight —
+    // any multi-block selection that includes them washes the whole surface.
+    if (covered.length >= 2 && _usesBlockLevelSelection(node.type)) {
+      return true;
+    }
+
+    // Single-block whole selection (including structural with empty delta).
     if (covered.length == 1 && covered.single == blockId) {
-      final node = widget.controller.document.findById(blockId);
-      final length = node?.delta?.plainText.length ?? 0;
+      final length = node.delta?.plainText.length ?? 0;
       final ids = widget.controller.document
           .flatten()
           .map((b) => b.id)
           .toList();
       final resolved = sel.resolveOrder(ids);
-      return resolved.start.blockId == blockId &&
-          resolved.end.blockId == blockId &&
-          resolved.start.offset == 0 &&
-          resolved.end.offset >= length;
+      if (resolved.start.blockId != blockId || resolved.end.blockId != blockId) {
+        return false;
+      }
+      if (_usesBlockLevelSelection(node.type) && length == 0) {
+        // Tables/media store content in attributes; any expanded range is full.
+        return true;
+      }
+      return resolved.start.offset == 0 && resolved.end.offset >= length;
     }
-    if (covered.length < 3) return false;
-    return covered.sublist(1, covered.length - 1).contains(blockId);
+
+    return false;
   }
 
   int _resolveNumber(List<BlockNode> blocks, int index) {
@@ -1621,7 +1821,11 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     final focusedId = _focusedBlockId();
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final cursorColor = widget.cursorColor ?? editorTheme.cursor;
-    final selectionColor = widget.selectionColor ?? editorTheme.selection;
+    // Cap opaque host selection colors so full-block washes match inline
+    // span fills and stay readable over code/table surfaces.
+    final selectionColor = blockEditorSelectionFill(
+      widget.selectionColor ?? editorTheme.selection,
+    );
 
     final list = ListView.builder(
       controller: _scrollController,

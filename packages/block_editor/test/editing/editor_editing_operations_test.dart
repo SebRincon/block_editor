@@ -748,4 +748,90 @@ void main() {
       controller.dispose();
     });
   });
+
+  group('pasteText', () {
+    test('undo reverts a multi-character paste in one step', () {
+      // Default empty() document is a single empty paragraph.
+      final controller = BlockController();
+      final ops = EditorEditingOperations(controller);
+      final node = controller.document.blocks.single;
+      controller.collapseSelection(node.id, 0);
+
+      ops.pasteText('hello world');
+      expect(
+        controller.document.findById(node.id)!.delta?.plainText,
+        'hello world',
+      );
+      expect(controller.canUndo, isTrue);
+
+      controller.undo();
+      expect(
+        controller.document.findById(node.id)!.delta?.plainText ?? '',
+        '',
+      );
+      controller.dispose();
+    });
+
+    test('pasting a markdown heading does not leave hash markers in text', () {
+      final controller = BlockController();
+      final ops = EditorEditingOperations(controller);
+      final node = controller.document.blocks.single;
+      controller.collapseSelection(node.id, 0);
+
+      ops.pasteText('### Hello title');
+      final pasted = controller.document.blocks.single;
+      expect(pasted.type, BlockTypes.heading3);
+      expect(pasted.delta!.plainText, 'Hello title');
+      expect(pasted.delta!.plainText, isNot(contains('###')));
+      controller.dispose();
+    });
+
+    test('undo reverts a markdown heading paste in one step', () {
+      final controller = BlockController();
+      final ops = EditorEditingOperations(controller);
+      final node = controller.document.blocks.single;
+      controller.collapseSelection(node.id, 0);
+
+      ops.pasteText('### Hello title');
+      expect(controller.document.blocks.single.type, BlockTypes.heading3);
+
+      controller.undo();
+      final restored = controller.document.blocks.single;
+      expect(restored.type, BlockTypes.paragraph);
+      expect(restored.delta?.plainText ?? '', '');
+      controller.dispose();
+    });
+  });
+
+  group('selectWordAt / selectBlockContents', () {
+    test('wordRangeAt finds the word under the caret', () {
+      expect(EditorEditingOperations.wordRangeAt('hello world', 1), (0, 5));
+      expect(EditorEditingOperations.wordRangeAt('hello world', 7), (6, 11));
+      expect(EditorEditingOperations.wordRangeAt('hello world', 5), (0, 5));
+    });
+
+    test('selectWordAt expands to the full word', () {
+      final controller = makeController();
+      final ops = EditorEditingOperations(controller);
+      final node = plainBlock('hello world');
+      controller.append(node);
+      ops.selectWordAt(node.id, 1);
+      final sel = controller.selection as ExpandedSelection;
+      expect(sel.anchor.offset, 0);
+      expect(sel.focus.offset, 5);
+      controller.dispose();
+    });
+
+    test('selectBlockContents selects the full block text', () {
+      final controller = makeController();
+      final ops = EditorEditingOperations(controller);
+      final node = plainBlock('hello world');
+      controller.append(node);
+      ops.selectBlockContents(node.id);
+      final sel = controller.selection as ExpandedSelection;
+      expect(sel.anchor.offset, 0);
+      expect(sel.focus.offset, 11);
+      controller.dispose();
+    });
+  });
 }

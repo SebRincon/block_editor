@@ -3,23 +3,16 @@ library;
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 
-/// Drives a blinking cursor animation for the block identified by [blockId].
+/// Draws a static caret for the block identified by [blockId].
 ///
-/// [BlockCursor] owns the blink [AnimationController] and passes an animated
-/// [Color] (with varying opacity) into its [child] subtree via
-/// [CursorColorScope]. Every [RichTextRenderer] in the subtree reads the
-/// animated color from scope and paints its own caret when [selection] is a
-/// [CollapsedSelection] pointing at its block.
+/// [BlockCursor] passes a solid [cursorColor] into its [child] subtree via
+/// [CursorColorScope]. Every [RichTextRenderer] in the subtree paints its own
+/// caret when [selection] is a [CollapsedSelection] pointing at its block.
 ///
-/// This design keeps all cursor measurement inside [RichTextRenderer], which
-/// already knows its [baseStyle], [delta], and variables — the only data
-/// needed for pixel-accurate caret placement.
-///
-/// The blink animation is part of the public API. Supply a custom
-/// [Animation<double>] via [animation] to override the default breathing
-/// fade. The animation value must be in the range [0.0, 1.0] where 1.0 is
-/// fully opaque.
-class BlockCursor extends StatefulWidget {
+/// The caret is intentionally **non-blinking** (Notion-style solid bar). An
+/// optional external [animation] is still accepted for hosts that want a
+/// custom blink, but the default is a static full-opacity cursor.
+class BlockCursor extends StatelessWidget {
   /// Creates a [BlockCursor] for the block identified by [blockId].
   const BlockCursor({
     super.key,
@@ -30,8 +23,8 @@ class BlockCursor extends StatefulWidget {
     this.cursorColor = const Color(0xFF000000),
     this.cursorWidth = 2.0,
     this.animation,
-    // Slower than a hard 500ms on/off flash so the caret feels calmer while
-    // still remaining visible (closer to macOS / VS Code comfort range).
+    /// Retained for API compatibility; ignored when [animation] is null
+    /// (static caret). Used only when a host supplies a custom [animation].
     this.blinkDuration = const Duration(milliseconds: 1060),
     this.child,
   });
@@ -49,93 +42,58 @@ class BlockCursor extends StatefulWidget {
   /// its own [baseStyle].
   final TextStyle? baseStyle;
 
-  /// The base color of the cursor line.
+  /// The solid color of the cursor line.
   final Color cursorColor;
 
   /// The width of the cursor line in logical pixels.
   final double cursorWidth;
 
-  /// An optional external animation that drives cursor opacity.
+  /// Optional host-driven opacity animation. When null, the caret is static.
   final Animation<double>? animation;
 
-  /// The duration of one half blink cycle when using the default animation.
+  /// Unused by the static default path; kept for API compatibility.
   final Duration blinkDuration;
 
   /// The subtree to render beneath the cursor.
   final Widget? child;
 
-  @override
-  State<BlockCursor> createState() => _BlockCursorState();
-}
-
-class _BlockCursorState extends State<BlockCursor>
-    with SingleTickerProviderStateMixin {
-  AnimationController? _controller;
-  late Animation<double> _animation;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.animation == null) {
-      _controller = AnimationController(
-        vsync: this,
-        duration: widget.blinkDuration,
-      )..repeat(reverse: true);
-      _animation = CurvedAnimation(
-        parent: _controller!,
-        curve: Curves.easeInOut,
-      );
-    } else {
-      _animation = widget.animation!;
-    }
-  }
-
-  @override
-  void didUpdateWidget(BlockCursor oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.animation != null) {
-      _animation = widget.animation!;
-    } else if (oldWidget.selection != widget.selection ||
-        oldWidget.delta != widget.delta) {
-      _controller?.value = 1.0;
-      _controller?.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller?.dispose();
-    super.dispose();
-  }
-
   bool get _shouldShowCursor {
-    final sel = widget.selection;
+    final sel = selection;
     if (sel is! CollapsedSelection) return false;
-    return sel.point.blockId == widget.blockId;
+    return sel.point.blockId == blockId;
   }
 
   @override
   Widget build(BuildContext context) {
     final child =
-        widget.child ??
+        this.child ??
         RichTextRenderer(
-          delta: widget.delta,
-          blockId: widget.blockId,
-          selection: widget.selection,
-          baseStyle: widget.baseStyle,
+          delta: delta,
+          blockId: blockId,
+          selection: selection,
+          baseStyle: baseStyle,
         );
 
     if (!_shouldShowCursor) return child;
 
+    final animation = this.animation;
+    if (animation == null) {
+      // Solid, non-blinking caret (Notion-style).
+      return CursorColorScope(
+        color: cursorColor,
+        cursorWidth: cursorWidth,
+        child: child,
+      );
+    }
+
     return AnimatedBuilder(
-      animation: _animation,
+      animation: animation,
       builder: (_, inner) {
-        // Soft fade between ~20% and 100% opacity — no hard blackout flash.
-        final t = Curves.easeInOut.transform(_animation.value.clamp(0.0, 1.0));
+        final t = Curves.easeInOut.transform(animation.value.clamp(0.0, 1.0));
         final alpha = 0.22 + (0.78 * t);
         return CursorColorScope(
-          color: widget.cursorColor.withValues(alpha: alpha),
-          cursorWidth: widget.cursorWidth,
+          color: cursorColor.withValues(alpha: alpha),
+          cursorWidth: cursorWidth,
           child: inner!,
         );
       },

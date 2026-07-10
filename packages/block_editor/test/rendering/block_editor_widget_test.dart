@@ -911,6 +911,53 @@ void main() {
       expect(expanded.focus.offset, greaterThan(expanded.anchor.offset));
     });
 
+    testWidgets('double-click selects the word under the cursor', (
+      tester,
+    ) async {
+      final wordController = BlockController(
+        document: BlockDocument([
+          BlockNode(
+            id: 'w1',
+            type: BlockTypes.paragraph,
+            delta: TextDelta.fromPlainText('hello world again'),
+          ),
+        ]),
+      );
+      addTearDown(wordController.dispose);
+
+      await tester.pumpWidget(
+        wrap(BlockEditorWidget(controller: wordController)),
+      );
+      await tester.pump();
+
+      final textRect = tester.getRect(find.byType(RichTextRenderer).first);
+      // Hit near the start of "hello".
+      final target = textRect.centerLeft + const Offset(12, 0);
+
+      final first = await tester.startGesture(
+        target,
+        kind: PointerDeviceKind.mouse,
+      );
+      await first.up();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final second = await tester.startGesture(
+        target,
+        kind: PointerDeviceKind.mouse,
+      );
+      await second.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final selection = wordController.selection;
+      expect(selection, isA<ExpandedSelection>());
+      final expanded = selection as ExpandedSelection;
+      expect(expanded.anchor.blockId, 'w1');
+      expect(expanded.focus.blockId, 'w1');
+      expect(expanded.anchor.offset, 0);
+      expect(expanded.focus.offset, 5); // "hello"
+    });
+
     testWidgets('block plus control is not shown by default', (tester) async {
       await tester.pumpWidget(wrap(BlockEditorWidget(controller: controller)));
 
@@ -969,6 +1016,189 @@ void main() {
       );
       expect(renderer.selection, isA<NoSelection>());
     });
+
+    testWidgets(
+      'multi-block selection washes structural code between prose',
+      (tester) async {
+        final multi = BlockController(
+          document: BlockDocument([
+            BlockNode(
+              id: 'p1',
+              type: BlockTypes.paragraph,
+              delta: TextDelta.fromPlainText('Above'),
+            ),
+            BlockNode(
+              id: 'c1',
+              type: BlockTypes.code,
+              delta: TextDelta.fromPlainText('print(1)'),
+              attributes: const {'language': 'dart'},
+            ),
+            BlockNode(
+              id: 'p2',
+              type: BlockTypes.paragraph,
+              delta: TextDelta.fromPlainText('Below'),
+            ),
+          ]),
+        );
+        addTearDown(multi.dispose);
+        multi.updateSelection(
+          const ExpandedSelection(
+            anchor: SelectionPoint(blockId: 'p1', offset: 0),
+            focus: SelectionPoint(blockId: 'p2', offset: 5),
+          ),
+        );
+
+        await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
+        await tester.pump();
+
+        // Intermediate + structural code blocks use foreground wash.
+        final overlays = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .where(
+              (paint) =>
+                  paint.foregroundPainter is SelectionHighlightPainter,
+            )
+            .toList();
+        expect(overlays, isNotEmpty);
+        final covered = overlays
+            .map((p) => p.foregroundPainter! as SelectionHighlightPainter)
+            .where((p) => p.isCovered)
+            .length;
+        // Code (intermediate) must be covered; whole-block prose may also
+        // be covered when the span is full-block on the ends.
+        expect(covered, greaterThanOrEqualTo(1));
+
+        // Code field still mounted under the wash.
+        expect(find.widgetWithText(TextField, 'print(1)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'dragging inside a code fence does not create a document selection',
+      (tester) async {
+        final codeOnly = BlockController(
+          document: BlockDocument([
+            BlockNode(
+              id: 'p1',
+              type: BlockTypes.paragraph,
+              delta: TextDelta.fromPlainText('Above'),
+            ),
+            BlockNode(
+              id: 'c1',
+              type: BlockTypes.code,
+              delta: TextDelta.fromPlainText('hello world foo'),
+              attributes: const {'language': 'text'},
+            ),
+          ]),
+        );
+        addTearDown(codeOnly.dispose);
+
+        await tester.pumpWidget(wrap(BlockEditorWidget(controller: codeOnly)));
+        await tester.pump();
+
+        final field = find.widgetWithText(TextField, 'hello world foo');
+        expect(field, findsOneWidget);
+
+        // Select a word inside the fence via the embedded field.
+        final center = tester.getCenter(field);
+        final gesture = await tester.startGesture(
+          center.translate(-40, 0),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await gesture.moveBy(const Offset(50, 0));
+        await tester.pump();
+        await gesture.up();
+        await tester.pump();
+
+        // Document selection must not jump to a whole-block ExpandedSelection
+        // on the code fence (that was the "grabs entire block" bug).
+        final sel = codeOnly.selection;
+        expect(sel, isNot(isA<ExpandedSelection>()));
+      },
+    );
+
+    testWidgets(
+      'two-block span including code fully washes the code block',
+      (tester) async {
+        final multi = BlockController(
+          document: BlockDocument([
+            BlockNode(
+              id: 'p1',
+              type: BlockTypes.paragraph,
+              delta: TextDelta.fromPlainText('Intro'),
+            ),
+            BlockNode(
+              id: 'c1',
+              type: BlockTypes.code,
+              delta: TextDelta.fromPlainText('x = 1'),
+              attributes: const {'language': 'text'},
+            ),
+          ]),
+        );
+        addTearDown(multi.dispose);
+        multi.updateSelection(
+          const ExpandedSelection(
+            anchor: SelectionPoint(blockId: 'p1', offset: 2),
+            focus: SelectionPoint(blockId: 'c1', offset: 5),
+          ),
+        );
+
+        await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
+        await tester.pump();
+
+        final coveredPainters = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((p) => p.foregroundPainter)
+            .whereType<SelectionHighlightPainter>()
+            .where((p) => p.isCovered)
+            .toList();
+        expect(coveredPainters, isNotEmpty);
+      },
+    );
+
+    testWidgets(
+      'two-block span including table fully washes the table block',
+      (tester) async {
+        final multi = BlockController(
+          document: BlockDocument([
+            BlockNode(
+              id: 'p1',
+              type: BlockTypes.paragraph,
+              delta: TextDelta.fromPlainText('Before table'),
+            ),
+            BlockNode(
+              id: 't1',
+              type: BlockTypes.table,
+              attributes: const {
+                'headers': ['A', 'B'],
+                'rows': [
+                  ['1', '2'],
+                ],
+              },
+            ),
+          ]),
+        );
+        addTearDown(multi.dispose);
+        multi.updateSelection(
+          const ExpandedSelection(
+            anchor: SelectionPoint(blockId: 'p1', offset: 0),
+            focus: SelectionPoint(blockId: 't1', offset: 0),
+          ),
+        );
+
+        await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
+        await tester.pump();
+
+        final coveredPainters = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((p) => p.foregroundPainter)
+            .whereType<SelectionHighlightPainter>()
+            .where((p) => p.isCovered)
+            .toList();
+        expect(coveredPainters, isNotEmpty);
+      },
+    );
   });
 
   group('BlockEditorWidget — keyboard shortcuts', () {

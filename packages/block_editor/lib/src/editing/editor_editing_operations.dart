@@ -24,6 +24,157 @@ class EditorEditingOperations {
 
   InlineAttributes _pending = const InlineAttributes();
 
+  /// Pastes [text] at the current selection as a single undoable unit.
+  ///
+  /// Multi-line or structural Markdown (headings, lists, fences, …) is
+  /// decoded via [BlockMarkdownCodec] and inserted as real blocks — so
+  /// copying an H3 does not re-insert literal `###` markers into the text.
+  /// Plain single-line text is inserted as one delta update (not char-by-char)
+  /// so Cmd/Ctrl+Z undoes the whole paste.
+  void pasteText(String text) {
+    final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    if (normalized.isEmpty) return;
+    controller.runBatch(() {
+      final sel = controller.selection;
+      if (sel is ExpandedSelection) {
+        _deleteSelectedRange(sel);
+      }
+      if (controller.selection is! CollapsedSelection) return;
+
+      final decoded = BlockMarkdownCodec.decode(normalized);
+      if (_shouldPasteAsBlocks(normalized, decoded)) {
+        _pasteBlocks(
+          decoded.blocks.map(_freshPastedBlock).toList(growable: false),
+        );
+        return;
+      }
+      _pastePlainText(normalized);
+    });
+  }
+
+  bool _shouldPasteAsBlocks(String text, BlockDocument decoded) {
+    if (decoded.blocks.isEmpty) return false;
+    if (decoded.blocks.length > 1) return true;
+    final only = decoded.blocks.single;
+    if (only.type != BlockTypes.paragraph) return true;
+    // Multi-line plain markdown becomes multiple paragraphs / structure.
+    if (text.contains('\n')) return true;
+    return false;
+  }
+
+  BlockNode _freshPastedBlock(BlockNode source) {
+    final cleaned = Map<String, dynamic>.of(source.attributes)
+      ..removeWhere(
+        (key, _) =>
+            key.startsWith('source') ||
+            key == 'number' ||
+            key == BlockMarkdownCodec.sourceStartLineAttribute ||
+            key == BlockMarkdownCodec.sourceEndLineAttribute ||
+            key == BlockMarkdownCodec.sourceStartOffsetAttribute ||
+            key == BlockMarkdownCodec.sourceEndOffsetAttribute ||
+            key == BlockMarkdownCodec.sourceMarkdownAttribute ||
+            key == BlockMarkdownCodec.sourceFingerprintAttribute,
+      );
+    // Always allocate a new id so we never collide with existing blocks.
+    return BlockNode(
+      type: source.type,
+      attributes: cleaned,
+      delta: source.delta,
+      children: source.children
+          .map(_freshPastedBlock)
+          .toList(growable: false),
+    );
+  }
+
+  void _pasteBlocks(List<BlockNode> blocks) {
+    if (blocks.isEmpty) return;
+    final sel = controller.selection;
+    if (sel is! CollapsedSelection) return;
+    final blockId = sel.point.blockId;
+    final offset = sel.point.offset;
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+
+    final delta = node.delta ?? TextDelta.empty();
+    final length = delta.plainText.length;
+    final before = delta.slice(0, offset);
+    final after = delta.slice(offset, length);
+    // Empty host blocks (paragraph or empty structural) can be replaced by
+    // the first pasted block so we never leave a blank sibling behind.
+    final atEmptyHost = before.isEmpty && after.isEmpty && delta.isEmpty;
+
+    if (atEmptyHost) {
+      final first = blocks.first;
+      controller.update(
+        blockId,
+        BlockNode(
+          id: blockId,
+          type: first.type,
+          attributes: first.attributes,
+          delta: first.delta,
+          children: first.children,
+        ),
+      );
+      var prevId = blockId;
+      for (var i = 1; i < blocks.length; i++) {
+        controller.insertAfter(prevId, blocks[i]);
+        prevId = blocks[i].id;
+      }
+      final last = blocks.last;
+      final end = last.delta?.plainText.length ?? 0;
+      controller.collapseSelection(last.id, end);
+      return;
+    }
+
+    // Keep text before the caret in the current block; append the rest after
+    // the pasted sequence as a trailing paragraph when needed.
+    controller.updateDelta(blockId, before);
+    var prevId = blockId;
+    for (final block in blocks) {
+      controller.insertAfter(prevId, block);
+      prevId = block.id;
+    }
+    if (!after.isEmpty) {
+      final trailing = BlockNode(
+        type: BlockTypes.paragraph,
+        delta: after,
+      );
+      controller.insertAfter(prevId, trailing);
+    }
+    final lastPasted = blocks.last;
+    final end = lastPasted.delta?.plainText.length ?? 0;
+    controller.collapseSelection(lastPasted.id, end);
+  }
+
+  void _pastePlainText(String text) {
+    final lines = text.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) insertNewline();
+      final line = lines[i];
+      if (line.isEmpty) continue;
+      _insertString(line);
+    }
+  }
+
+  /// Inserts [text] at the caret in one delta mutation (no mid-string
+  /// markdown shortcuts — paste already handles structural Markdown).
+  void _insertString(String text) {
+    if (text.isEmpty) return;
+    final sel = controller.selection;
+    if (sel is! CollapsedSelection) return;
+    final blockId = sel.point.blockId;
+    final offset = sel.point.offset;
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final delta = node.delta ?? TextDelta.empty();
+    final baseAttrs = _attributesAtOffset(delta.ops, offset);
+    final mergedAttrs = _mergePending(baseAttrs);
+    final newOps = _insertIntoOps(delta.ops, offset, text, mergedAttrs);
+    _pending = const InlineAttributes();
+    controller.updateDelta(blockId, TextDelta(newOps));
+    controller.collapseSelection(blockId, offset + text.length);
+  }
+
   /// Inserts [character] at the current cursor position.
   ///
   /// Inherits [InlineAttributes] from the character immediately to the left,
@@ -325,6 +476,88 @@ class EditorEditingOperations {
     if (blocks.isEmpty) return;
     final last = blocks.last;
     controller.collapseSelection(last.id, last.delta?.plainText.length ?? 0);
+  }
+
+  /// Selects the word under [offset] inside [blockId] (VS Code / Notion style).
+  ///
+  /// Empty blocks collapse to offset 0. Offsets on whitespace snap to the
+  /// nearest word when one exists.
+  void selectWordAt(String blockId, int offset) {
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final text = node.delta?.plainText ?? '';
+    if (text.isEmpty) {
+      controller.collapseSelection(blockId, 0);
+      return;
+    }
+    final range = wordRangeAt(text, offset);
+    if (range.$1 == range.$2) {
+      controller.collapseSelection(blockId, range.$1);
+      return;
+    }
+    controller.updateSelection(
+      ExpandedSelection(
+        anchor: SelectionPoint(blockId: blockId, offset: range.$1),
+        focus: SelectionPoint(blockId: blockId, offset: range.$2),
+      ),
+    );
+  }
+
+  /// Selects the entire textual content of [blockId].
+  void selectBlockContents(String blockId) {
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final length = node.delta?.plainText.length ?? 0;
+    if (length == 0) {
+      controller.collapseSelection(blockId, 0);
+      return;
+    }
+    controller.updateSelection(
+      ExpandedSelection(
+        anchor: SelectionPoint(blockId: blockId, offset: 0),
+        focus: SelectionPoint(blockId: blockId, offset: length),
+      ),
+    );
+  }
+
+  /// Inclusive-start exclusive-end word range around [offset] in [text].
+  ///
+  /// Exposed for multi-click selection and tests.
+  static (int, int) wordRangeAt(String text, int offset) {
+    if (text.isEmpty) return (0, 0);
+    var o = offset.clamp(0, text.length);
+    bool isWs(int i) => text[i].trim().isEmpty;
+
+    if (o == text.length || isWs(o)) {
+      if (o > 0 && !isWs(o - 1)) {
+        o = o - 1;
+      } else {
+        var n = o;
+        while (n < text.length && isWs(n)) {
+          n++;
+        }
+        if (n < text.length) {
+          o = n;
+        } else {
+          var p = o;
+          while (p > 0 && isWs(p - 1)) {
+            p--;
+          }
+          if (p == 0) return (0, 0);
+          o = p - 1;
+        }
+      }
+    }
+
+    var start = o;
+    while (start > 0 && !isWs(start - 1)) {
+      start--;
+    }
+    var end = o + 1;
+    while (end < text.length && !isWs(end)) {
+      end++;
+    }
+    return (start, end);
   }
 
   /// Moves the cursor one word to the left.

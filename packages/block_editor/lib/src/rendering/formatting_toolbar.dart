@@ -5,19 +5,20 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 
+/// Compact editorial swatches (not the Material rainbow).
 const List<Color> _kPaletteColors = [
-  Colors.black,
-  Colors.white,
-  Color(0xFF9E9E9E),
-  Color(0xFFF44336),
-  Color(0xFFE91E63),
-  Color(0xFF9C27B0),
-  Color(0xFF2196F3),
-  Color(0xFF4CAF50),
-  Color(0xFFFF9800),
-  Color(0xFFFFEB3B),
-  Color(0xFF00BCD4),
-  Color(0xFF795548),
+  Color(0xFF0F172A), // slate-900
+  Color(0xFF64748B), // slate-500
+  Color(0xFFF8FAFC), // slate-50
+  Color(0xFFDC2626), // red-600
+  Color(0xFFEA580C), // orange-600
+  Color(0xFFCA8A04), // yellow-600
+  Color(0xFF16A34A), // green-600
+  Color(0xFF0891B2), // cyan-600
+  Color(0xFF2563EB), // blue-600
+  Color(0xFF7C3AED), // violet-600
+  Color(0xFFDB2777), // pink-600
+  Color(0xFF92400E), // amber-800
 ];
 
 String _colorToHex(Color color) {
@@ -222,8 +223,9 @@ class FormattingToolbar extends StatefulWidget {
 }
 
 class _FormattingToolbarState extends State<FormattingToolbar> {
-  static const double _toolbarWidth = 374.0;
-  static const double _toolbarHeight = 44.0;
+  /// Approximate shrink-wrap width for clamping; real bar sizes itself.
+  static const double _toolbarWidth = 320.0;
+  static const double _toolbarHeight = 40.0;
 
   Offset _computePosition(BuildContext context) {
     final screenSize = MediaQuery.of(context).size;
@@ -236,7 +238,7 @@ class _FormattingToolbarState extends State<FormattingToolbar> {
         final global = anchorBox.localToGlobal(Offset.zero);
         final rawX = global.dx + anchorBox.size.width / 2 - _toolbarWidth / 2;
         final x = rawX.clamp(8.0, screenSize.width - _toolbarWidth - 8.0);
-        final y = (global.dy - _toolbarHeight - 8.0).clamp(
+        final y = (global.dy - _toolbarHeight - 10.0).clamp(
           8.0,
           screenSize.height - _toolbarHeight - 8.0,
         );
@@ -275,20 +277,35 @@ class _FormattingToolbarState extends State<FormattingToolbar> {
     return Positioned(
       left: position.dx,
       top: position.dy,
-      width: _toolbarWidth,
-      height: _toolbarHeight,
-      child: Material(
-        elevation: 4,
-        color: editorTheme.popover,
-        shadowColor: editorTheme.border,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(editorTheme.radiusLg),
-          side: BorderSide(color: editorTheme.border),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: editorTheme.popover,
+          borderRadius: BorderRadius.circular(editorTheme.radiusMd + 2),
+          border: Border.all(
+            color: editorTheme.border.withValues(alpha: 0.9),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: editorTheme.foreground.withValues(alpha: 0.08),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+            BoxShadow(
+              color: editorTheme.foreground.withValues(alpha: 0.04),
+              blurRadius: 2,
+              offset: const Offset(0, 1),
+            ),
+          ],
         ),
-        child: FormattingToolbarControls(
-          controller: widget.controller,
-          ops: widget.ops,
-          onColorPickerRequested: widget.onColorPickerRequested,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          child: FormattingToolbarControls(
+            controller: widget.controller,
+            ops: widget.ops,
+            onColorPickerRequested: widget.onColorPickerRequested,
+            mainAxisAlignment: MainAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+          ),
         ),
       ),
     );
@@ -412,73 +429,107 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
     final attrs = _SelectionAttributes.resolve(sel, widget.controller.document);
     final editorTheme = BlockEditorThemeData.fromContext(context);
 
+    Widget group(List<Widget> children) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const SizedBox(width: 1),
+            children[i],
+          ],
+        ],
+      );
+    }
+
+    Widget divider() {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: SizedBox(
+          height: 16,
+          child: VerticalDivider(
+            width: 1,
+            thickness: 1,
+            color: editorTheme.border.withValues(alpha: 0.85),
+          ),
+        ),
+      );
+    }
+
     return IconTheme(
-      data: IconThemeData(color: editorTheme.popoverForeground, size: 18),
+      data: IconThemeData(color: editorTheme.foreground, size: 15),
       child: Row(
         mainAxisAlignment: widget.mainAxisAlignment,
         mainAxisSize: widget.mainAxisSize,
         children: [
-          _ToolbarButton(
-            icon: Icons.format_bold,
-            label: 'Bold',
-            state: attrs.bold,
-            onPressed: widget.ops.applyBold,
-          ),
-          _ToolbarButton(
-            icon: Icons.format_italic,
-            label: 'Italic',
-            state: attrs.italic,
-            onPressed: widget.ops.applyItalic,
-          ),
-          _ToolbarButton(
-            icon: Icons.format_underline,
-            label: 'Underline',
-            state: attrs.underline,
-            onPressed: widget.ops.applyUnderline,
-          ),
-          _ToolbarButton(
-            icon: Icons.format_strikethrough,
-            label: 'Strikethrough',
-            state: attrs.strikethrough,
-            onPressed: widget.ops.applyStrikethrough,
-          ),
-          _ToolbarButton(
-            icon: Icons.code,
-            label: 'Inline code',
-            state: attrs.inlineCode,
-            onPressed: widget.ops.applyInlineCode,
-          ),
-          _ToolbarButton(
-            icon: Icons.highlight,
-            label: 'Highlight',
-            state: attrs.highlight,
-            onPressed: widget.ops.applyHighlight,
-          ),
-          _ToolbarButton(
-            icon: Icons.link,
-            label: 'Link',
-            state: attrs.link,
-            onPressed: () => widget.ops.applyLink(''),
-          ),
-          _ToolbarButton(
-            icon: Icons.format_color_text,
-            label: 'Text color',
-            state: attrs.textColor,
-            onPressed: () => _handleColorButton(isBackground: false),
-          ),
-          _ToolbarButton(
-            icon: Icons.format_color_fill,
-            label: 'Background color',
-            state: attrs.backgroundColor,
-            onPressed: () => _handleColorButton(isBackground: true),
-          ),
+          group([
+            _ToolbarButton(
+              icon: Icons.format_bold,
+              label: 'Bold',
+              state: attrs.bold,
+              onPressed: widget.ops.applyBold,
+            ),
+            _ToolbarButton(
+              icon: Icons.format_italic,
+              label: 'Italic',
+              state: attrs.italic,
+              onPressed: widget.ops.applyItalic,
+            ),
+            _ToolbarButton(
+              icon: Icons.format_underline,
+              label: 'Underline',
+              state: attrs.underline,
+              onPressed: widget.ops.applyUnderline,
+            ),
+            _ToolbarButton(
+              icon: Icons.format_strikethrough,
+              label: 'Strikethrough',
+              state: attrs.strikethrough,
+              onPressed: widget.ops.applyStrikethrough,
+            ),
+          ]),
+          divider(),
+          group([
+            _ToolbarButton(
+              icon: Icons.code,
+              label: 'Inline code',
+              state: attrs.inlineCode,
+              onPressed: widget.ops.applyInlineCode,
+            ),
+            _ToolbarButton(
+              icon: Icons.highlight,
+              label: 'Highlight',
+              state: attrs.highlight,
+              onPressed: widget.ops.applyHighlight,
+            ),
+            _ToolbarButton(
+              icon: Icons.link,
+              label: 'Link',
+              state: attrs.link,
+              onPressed: () => widget.ops.applyLink(''),
+            ),
+          ]),
+          divider(),
+          group([
+            _ToolbarButton(
+              icon: Icons.format_color_text,
+              label: 'Text color',
+              state: attrs.textColor,
+              onPressed: () => _handleColorButton(isBackground: false),
+            ),
+            _ToolbarButton(
+              icon: Icons.format_color_fill,
+              label: 'Background color',
+              state: attrs.backgroundColor,
+              onPressed: () => _handleColorButton(isBackground: true),
+            ),
+          ]),
         ],
       ),
     );
   }
 }
 
-class _ToolbarButton extends StatelessWidget {
+class _ToolbarButton extends StatefulWidget {
   const _ToolbarButton({
     required this.icon,
     required this.label,
@@ -492,37 +543,58 @@ class _ToolbarButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
+  State<_ToolbarButton> createState() => _ToolbarButtonState();
+}
+
+class _ToolbarButtonState extends State<_ToolbarButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    final isActive = state == _AttributeState.active;
-    final isMixed = state == _AttributeState.mixed;
+    final isActive = widget.state == _AttributeState.active;
+    final isMixed = widget.state == _AttributeState.mixed;
     final editorTheme = BlockEditorThemeData.fromContext(context);
 
+    final Color bg;
+    if (isActive) {
+      bg = editorTheme.accent;
+    } else if (isMixed) {
+      bg = editorTheme.muted.withValues(alpha: 0.7);
+    } else if (_hovered) {
+      bg = editorTheme.muted.withValues(alpha: 0.55);
+    } else {
+      bg = Colors.transparent;
+    }
+
+    final Color iconColor;
+    if (isActive) {
+      iconColor = editorTheme.foreground;
+    } else if (isMixed) {
+      iconColor = editorTheme.foreground.withValues(alpha: 0.78);
+    } else {
+      iconColor = editorTheme.mutedForeground;
+    }
+
     return Tooltip(
-      message: label,
+      message: widget.label,
+      waitDuration: const Duration(milliseconds: 450),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
-          onTap: onPressed,
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onPressed,
           child: AnimatedContainer(
-            width: 36,
-            height: 36,
-            duration: const Duration(milliseconds: 150),
-            curve: Curves.easeInOutCubic,
+            width: 28,
+            height: 28,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOutCubic,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-              color: isActive
-                  ? editorTheme.primary.withValues(alpha: 0.14)
-                  : isMixed
-                  ? editorTheme.accent
-                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+              color: bg,
             ),
-            child: Icon(
-              icon,
-              size: 18,
-              color: isActive || isMixed
-                  ? editorTheme.primary
-                  : editorTheme.mutedForeground,
-            ),
+            child: Icon(widget.icon, size: 15, color: iconColor),
           ),
         ),
       ),
@@ -549,40 +621,50 @@ class _PalettePopover extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: Stack(
         children: [
-          Positioned.fill(child: Container(color: Colors.transparent)),
+          const Positioned.fill(child: ColoredBox(color: Color(0x00000000))),
           Center(
             child: GestureDetector(
               onTap: () {},
-              child: Material(
-                elevation: 6,
-                color: editorTheme.popover,
-                shadowColor: editorTheme.border,
-                shape: RoundedRectangleBorder(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: editorTheme.popover,
                   borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-                  side: BorderSide(color: editorTheme.border),
+                  border: Border.all(
+                    color: editorTheme.border.withValues(alpha: 0.9),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: editorTheme.foreground.withValues(alpha: 0.1),
+                      blurRadius: 18,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      ..._kPaletteColors.map(
-                        (color) => _Swatch(
-                          color: color,
-                          isSelected: currentHex == _colorToHex(color),
-                          editorTheme: editorTheme,
-                          onTap: () => onColorSelected(color),
+                  padding: const EdgeInsets.all(10),
+                  child: SizedBox(
+                    width: 168,
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ..._kPaletteColors.map(
+                          (color) => _Swatch(
+                            color: color,
+                            isSelected: currentHex == _colorToHex(color),
+                            editorTheme: editorTheme,
+                            onTap: () => onColorSelected(color),
+                          ),
                         ),
-                      ),
-                      _Swatch(
-                        color: Colors.transparent,
-                        isSelected: currentHex == null,
-                        editorTheme: editorTheme,
-                        onTap: () => onColorSelected(Colors.transparent),
-                        isClear: true,
-                      ),
-                    ],
+                        _Swatch(
+                          color: Colors.transparent,
+                          isSelected: currentHex == null,
+                          editorTheme: editorTheme,
+                          onTap: () => onColorSelected(Colors.transparent),
+                          isClear: true,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -594,7 +676,7 @@ class _PalettePopover extends StatelessWidget {
   }
 }
 
-class _Swatch extends StatelessWidget {
+class _Swatch extends StatefulWidget {
   const _Swatch({
     required this.color,
     required this.isSelected,
@@ -610,27 +692,44 @@ class _Swatch extends StatelessWidget {
   final bool isClear;
 
   @override
+  State<_Swatch> createState() => _SwatchState();
+}
+
+class _SwatchState extends State<_Swatch> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 28,
-        height: 28,
-        decoration: BoxDecoration(
-          color: isClear ? null : color,
-          border: Border.all(
-            color: isSelected ? editorTheme.primary : editorTheme.border,
-            width: isSelected ? 2 : 1,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          width: 24,
+          height: 24,
+          duration: const Duration(milliseconds: 100),
+          decoration: BoxDecoration(
+            color: widget.isClear ? widget.editorTheme.muted : widget.color,
+            border: Border.all(
+              color: widget.isSelected
+                  ? widget.editorTheme.ring
+                  : widget.editorTheme.border.withValues(
+                      alpha: _hovered ? 1 : 0.75,
+                    ),
+              width: widget.isSelected ? 2 : 1,
+            ),
+            borderRadius: BorderRadius.circular(widget.editorTheme.radiusSm),
           ),
-          borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+          child: widget.isClear
+              ? Icon(
+                  Icons.format_color_reset_outlined,
+                  size: 13,
+                  color: widget.editorTheme.mutedForeground,
+                )
+              : null,
         ),
-        child: isClear
-            ? Icon(
-                Icons.format_clear,
-                size: 16,
-                color: editorTheme.mutedForeground,
-              )
-            : null,
       ),
     );
   }

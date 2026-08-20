@@ -831,6 +831,15 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   @override
+  bool onFocusReceived() {
+    if (mounted && !_focusNode.hasFocus && _focusNode.canRequestFocus) {
+      _focusNode.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
+  @override
   void didChangeInputControl(TextInputControl? o, TextInputControl? n) {}
   @override
   void insertTextPlaceholder(Size size) {}

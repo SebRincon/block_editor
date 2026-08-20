@@ -353,10 +353,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     // document drag while an embedded editor is focused.
     if (_embeddedInputFocusDepth > 0) return;
     if ((event.buttons & kPrimaryButton) == 0) return;
-    final point = _selectionPointAtGlobal(
-      event.position,
-      requireTextHit: true,
-    );
+    final point = _selectionPointAtGlobal(event.position, requireTextHit: true);
     if (point == null) return;
     // Never anchor a document drag on a structural block — those surfaces
     // use their own TextField selection for word/range picks.
@@ -828,6 +825,15 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   void connectionClosed() {
     _inputConnection = null;
     if (mounted) setState(() => _composingRange = TextRange.empty);
+  }
+
+  @override
+  bool onFocusReceived() {
+    if (!mounted || _focusNode.hasFocus || !_focusNode.canRequestFocus) {
+      return false;
+    }
+    _focusNode.requestFocus();
+    return true;
   }
 
   @override
@@ -1550,9 +1556,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     return SelectionPoint(
       blockId: block.id,
       offset: offset,
-      affinity: t < 0.5
-          ? TextAffinity.downstream
-          : TextAffinity.upstream,
+      affinity: t < 0.5 ? TextAffinity.downstream : TextAffinity.upstream,
     );
   }
 
@@ -1687,7 +1691,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
           .map((b) => b.id)
           .toList();
       final resolved = sel.resolveOrder(ids);
-      if (resolved.start.blockId != blockId || resolved.end.blockId != blockId) {
+      if (resolved.start.blockId != blockId ||
+          resolved.end.blockId != blockId) {
         return false;
       }
       if (_usesBlockLevelSelection(node.type) && length == 0) {

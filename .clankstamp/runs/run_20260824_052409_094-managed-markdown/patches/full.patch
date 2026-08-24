@@ -1,0 +1,87 @@
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_widget.dart b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+index 9fcd23a..15e782d 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_widget.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+@@ -78,6 +78,7 @@ class BlockEditorWidget extends StatefulWidget {
+     this.selectionColor,
+     this.onCustomEvent,
+     this.onInlineLinkActivated,
++    this.onPasteText,
+     this.variables = const {},
+     this.toolbarBreakpoint = 768.0,
+     this.showFormattingToolbar = true,
+@@ -116,6 +117,14 @@ class BlockEditorWidget extends StatefulWidget {
+   /// Called when the user activates an inline markdown / wiki link.
+   final ValueChanged<InlineLinkActivation>? onInlineLinkActivated;
+ 
++  /// Gives a host first refusal for paste commands.
++  ///
++  /// Return null to continue with the platform plain-text clipboard. Return a
++  /// string to paste that value instead; an empty string claims the command
++  /// without changing the document. This lets hosts turn clipboard images
++  /// into managed Markdown references without exposing file paths here.
++  final Future<String?> Function()? onPasteText;
++
+   /// The variable resolution map for inline [VariableOp] embeds.
+   final Map<String, String> variables;
+ 
+@@ -1233,6 +1242,15 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+   }
+ 
+   Future<void> _pasteFromClipboard() async {
++    final intercepted = await widget.onPasteText?.call();
++    if (!mounted) return;
++    if (intercepted != null) {
++      if (intercepted.isNotEmpty) {
++        _ops.pasteText(intercepted);
++        _syncIMEState();
++      }
++      return;
++    }
+     final data = await Clipboard.getData(Clipboard.kTextPlain);
+     if (!mounted) return;
+     final text = data?.text;
+diff --git a/packages/block_editor/test/rendering/block_editor_widget_test.dart b/packages/block_editor/test/rendering/block_editor_widget_test.dart
+index e34811f..c521d8e 100644
+--- a/packages/block_editor/test/rendering/block_editor_widget_test.dart
++++ b/packages/block_editor/test/rendering/block_editor_widget_test.dart
+@@ -1755,6 +1755,39 @@ void main() {
+       expect(sel.point.offset, 12);
+     });
+ 
++    testWidgets('host paste text takes precedence over plain clipboard', (
++      tester,
++    ) async {
++      mockClipboard(tester, initialText: 'fallback');
++      final focusNode = FocusNode();
++      addTearDown(focusNode.dispose);
++      controller.collapseSelection('b1', 5);
++      await tester.pumpWidget(
++        wrap(
++          BlockEditorWidget(
++            controller: controller,
++            focusNode: focusNode,
++            onPasteText: () async => '![shot](attachment://artifact-1)',
++          ),
++        ),
++      );
++      focusNode.requestFocus();
++      await tester.pump();
++
++      await sendMetaShortcut(tester, LogicalKeyboardKey.keyV);
++      await tester.idle();
++      await tester.pump();
++
++      expect(
++        BlockMarkdownCodec.encode(controller.document),
++        contains('![shot](attachment://artifact-1)'),
++      );
++      expect(
++        BlockMarkdownCodec.encode(controller.document),
++        isNot(contains('fallback')),
++      );
++    });
++
+     testWidgets('Meta+X cuts expanded selection immediately', (tester) async {
+       mockClipboard(tester);
+       final focusNode = FocusNode();

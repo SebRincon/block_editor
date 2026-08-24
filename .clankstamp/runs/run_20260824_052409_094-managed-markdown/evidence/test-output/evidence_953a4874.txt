@@ -1,0 +1,29 @@
+Resolving dependencies in `/Users/sebastian/Developer/Projects/vten/worktrees/094-agent-task-control-plane/deps/block_editor`...
+Downloading packages...
+  _fe_analyzer_shared 93.0.0 (105.0.0 available)
+  analyzer 10.0.1 (14.1.0 available)
+  cli_util 0.5.2 (0.6.0 available)
+  file_picker 10.3.10 (12.0.0 available)
+  jovial_svg 1.1.29 (1.1.30 available)
+  matcher 0.12.19 (0.12.20 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  melos 7.8.2 (8.3.0 available)
+  meta 1.17.0 (1.19.0 available)
+  package_config 2.2.0 (3.0.0 available)
+  pub_updater 0.5.0 (0.6.0 available)
+  source_maps 0.10.13 (0.10.14 available)
+  test 1.30.0 (1.31.2 available)
+  test_api 0.7.10 (0.7.13 available)
+  test_core 0.6.16 (0.6.19 available)
+  vector_math 2.2.0 (2.4.2 available)
+  win32 5.15.0 (6.4.0 available)
+  xml 6.6.1 (7.0.1 available)
+Got dependencies in `/Users/sebastian/Developer/Projects/vten/worktrees/094-agent-task-control-plane/deps/block_editor`!
+18 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+package:shadcn_flutter has `uses-material-design: true` set but the primary pubspec contains `uses-material-design: false`. If the application needs material icons, then `uses-material-design`  must be set to true.
+package:skeletonizer has `uses-material-design: true` set but the primary pubspec contains `uses-material-design: false`. If the application needs material icons, then `uses-material-design`  must be set to true.
+package:country_flags has `uses-material-design: true` set but the primary pubspec contains `uses-material-design: false`. If the application needs material icons, then `uses-material-design`  must be set to true.
+00:00 +0: loading /Users/sebastian/Developer/Projects/vten/worktrees/094-agent-task-control-plane/deps/block_editor/packages/block_editor/test/rendering/block_editor_widget_test.dart
+00:00 +0: BlockEditorWidget — keyboard shortcuts host paste text takes precedence over plain clipboard
+00:00 +1: All tests passed!

@@ -1,0 +1,3 @@
+{"type":"run.started","ts":"2026-08-24T05:24:09.819289Z","run_id":"run_20260824_052409_094-managed-markdown","title":"Managed Markdown paste interception"}
+{"type":"run.finished","ts":"2026-08-24T05:24:09.819289Z","run_id":"run_20260824_052409_094-managed-markdown","status":"ready"}
+{"type":"test.run","ts":"2026-08-24T05:24:32.024853Z","run_id":"run_20260824_052409_094-managed-markdown","command":"bash -lc cd packages/block_editor && flutter test test/rendering/block_editor_widget_test.dart --plain-name 'host paste text takes precedence over plain clipboard'","exit_code":0,"output_ref":"evidence/test-output/evidence_953a4874.txt","status":"passed"}

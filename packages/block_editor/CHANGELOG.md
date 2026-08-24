@@ -7,6 +7,15 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## Unreleased — 2026-08-24
+
+### Added
+
+- `ImageBlockConfig.builder` and `ImageBlockRenderRequest` let hosts render
+  opaque Markdown image locations without converting them to network or local
+  filesystem URLs. `BlockEditorWidget.imageConfig` forwards the renderer in
+  both editable and read-only document modes.
+
 ## Unreleased — 2026-07-09
 
 ### Changed

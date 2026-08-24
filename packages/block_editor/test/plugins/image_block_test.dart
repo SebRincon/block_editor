@@ -10,6 +10,7 @@ BlockNode imageNode({
   String source = 'network',
   String url = '',
   String path = '',
+  String alt = '',
 }) {
   return BlockNode(
     type: BlockTypes.image,
@@ -17,6 +18,7 @@ BlockNode imageNode({
       'source': source,
       if (url.isNotEmpty) 'url': url,
       if (path.isNotEmpty) 'path': path,
+      if (alt.isNotEmpty) 'alt': alt,
     },
   );
 }
@@ -167,6 +169,42 @@ void main() {
         ),
       );
       expect(find.text('custom loading'), findsOneWidget);
+    });
+
+    testWidgets('custom image builder receives opaque managed references', (
+      tester,
+    ) async {
+      ImageBlockRenderRequest? received;
+      await tester.pumpWidget(
+        wrap(
+          BlockEditorScope(
+            imageConfig: ImageBlockConfig(
+              builder: (context, request) {
+                received = request;
+                return const Text('managed image bytes');
+              },
+            ),
+            child: Builder(
+              builder: (context) {
+                return ImageBlock().build(
+                  imageNode(
+                    url: 'attachment://attachment_review',
+                    alt: 'Review screenshot',
+                  ),
+                  EditorSelection.none,
+                  (_) {},
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('managed image bytes'), findsOneWidget);
+      expect(received?.source, 'network');
+      expect(received?.location, 'attachment://attachment_review');
+      expect(received?.alt, 'Review screenshot');
+      expect(received?.fit, BoxFit.contain);
     });
 
     testWidgets('borderRadius is applied via ClipRRect', (tester) async {

@@ -9,6 +9,7 @@ void main() {
       expect(config.onUploadRequested, isNull);
       expect(config.onError, isNull);
       expect(config.onLoading, isNull);
+      expect(config.builder, isNull);
       expect(config.scale, 1.0);
       expect(config.borderRadius, BorderRadius.zero);
       expect(config.fit, BoxFit.contain);

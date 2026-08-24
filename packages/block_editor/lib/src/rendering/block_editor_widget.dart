@@ -83,6 +83,7 @@ class BlockEditorWidget extends StatefulWidget {
     this.showFormattingToolbar = true,
     this.onColorPickerRequested,
     this.sourceEditingConfig,
+    this.imageConfig,
   });
 
   /// The controller that owns the document and selection state.
@@ -139,6 +140,10 @@ class BlockEditorWidget extends StatefulWidget {
   /// Optional shared styling/highlighting for embedded source editors such as
   /// code fences, Mermaid source, math source, and raw Markdown blocks.
   final BlockSourceEditingConfig? sourceEditingConfig;
+
+  /// Optional host rendering for image locations such as managed attachment
+  /// references that the block editor cannot resolve on its own.
+  final ImageBlockConfig? imageConfig;
 
   @override
   State<BlockEditorWidget> createState() => _BlockEditorWidgetState();
@@ -1915,6 +1920,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         readOnly: true,
         cursorColor: cursorColor,
         selectionColor: selectionColor,
+        imageConfig: widget.imageConfig,
         sourceEditingConfig: widget.sourceEditingConfig,
         child: selectionSurface,
       );
@@ -1976,6 +1982,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       selectionColor: selectionColor,
       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
       onInlineLinkActivated: widget.onInlineLinkActivated,
+      imageConfig: widget.imageConfig,
       sourceEditingConfig: widget.sourceEditingConfig,
       child: editorChild,
     );

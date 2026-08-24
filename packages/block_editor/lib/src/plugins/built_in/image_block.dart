@@ -82,33 +82,40 @@ class _ImageBlockWidget extends StatelessWidget {
     BoxFit fit,
     ImageBlockConfig? config,
   ) {
+    final location = source == 'local'
+        ? node.attributes['path'] as String? ?? ''
+        : node.attributes['url'] as String? ?? '';
+    final custom = config?.builder?.call(
+      context,
+      ImageBlockRenderRequest(
+        source: source,
+        location: location,
+        alt: node.attributes['alt'] as String? ?? '',
+        fit: fit,
+      ),
+    );
+    if (custom != null) return _bounded(custom);
+
     switch (source) {
       case 'network':
-        final url = node.attributes['url'] as String? ?? '';
+        final url = location;
         if (url.isEmpty) return _placeholder(context);
-        return Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: _maxImageWidth,
-              maxHeight: _maxImageHeight,
-            ),
-            child: Image.network(
-              url,
-              fit: fit,
-              errorBuilder: (ctx, error, _) =>
-                  config?.onError?.call(ctx, error) ??
-                  _errorWidget(ctx, url: url),
-              loadingBuilder: (ctx, child, progress) {
-                if (progress == null) return child;
-                return config?.onLoading?.call(ctx) ?? _loadingWidget(ctx);
-              },
-            ),
+        return _bounded(
+          Image.network(
+            url,
+            fit: fit,
+            errorBuilder: (ctx, error, _) =>
+                config?.onError?.call(ctx, error) ??
+                _errorWidget(ctx, url: url),
+            loadingBuilder: (ctx, child, progress) {
+              if (progress == null) return child;
+              return config?.onLoading?.call(ctx) ?? _loadingWidget(ctx);
+            },
           ),
         );
 
       case 'local':
-        final path = node.attributes['path'] as String? ?? '';
+        final path = location;
         if (path.isEmpty) return _placeholder(context);
         onEvent(
           CustomBlockEvent(
@@ -126,6 +133,17 @@ class _ImageBlockWidget extends StatelessWidget {
         return _placeholder(context);
     }
   }
+
+  Widget _bounded(Widget child) => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(
+        maxWidth: _maxImageWidth,
+        maxHeight: _maxImageHeight,
+      ),
+      child: child,
+    ),
+  );
 
   Widget _placeholder(BuildContext context) {
     return _statusCard(

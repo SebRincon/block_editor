@@ -179,6 +179,38 @@ void main() {
       await tester.pump();
       expect(controller.selection, isA<NoSelection>());
     });
+
+    testWidgets('forwards image configuration into the read-only scope', (
+      tester,
+    ) async {
+      final imageController = BlockController(
+        document: BlockDocument([
+          BlockNode(
+            id: 'managed-image',
+            type: BlockTypes.image,
+            attributes: const {
+              'url': 'attachment://attachment_review',
+              'alt': 'Review screenshot',
+            },
+          ),
+        ]),
+      );
+      addTearDown(imageController.dispose);
+
+      await tester.pumpWidget(
+        wrap(
+          BlockEditorWidget(
+            controller: imageController,
+            readOnly: true,
+            imageConfig: ImageBlockConfig(
+              builder: (_, request) => Text('resolved ${request.alt}'),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('resolved Review screenshot'), findsOneWidget);
+    });
   });
 
   group('BlockEditorWidget — event dispatch', () {

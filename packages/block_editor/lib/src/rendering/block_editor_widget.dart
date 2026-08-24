@@ -78,6 +78,7 @@ class BlockEditorWidget extends StatefulWidget {
     this.selectionColor,
     this.onCustomEvent,
     this.onInlineLinkActivated,
+    this.onPasteText,
     this.variables = const {},
     this.toolbarBreakpoint = 768.0,
     this.showFormattingToolbar = true,
@@ -115,6 +116,14 @@ class BlockEditorWidget extends StatefulWidget {
 
   /// Called when the user activates an inline markdown / wiki link.
   final ValueChanged<InlineLinkActivation>? onInlineLinkActivated;
+
+  /// Gives a host first refusal for paste commands.
+  ///
+  /// Return null to continue with the platform plain-text clipboard. Return a
+  /// string to paste that value instead; an empty string claims the command
+  /// without changing the document. This lets hosts turn clipboard images
+  /// into managed Markdown references without exposing file paths here.
+  final Future<String?> Function()? onPasteText;
 
   /// The variable resolution map for inline [VariableOp] embeds.
   final Map<String, String> variables;
@@ -1233,6 +1242,15 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   Future<void> _pasteFromClipboard() async {
+    final intercepted = await widget.onPasteText?.call();
+    if (!mounted) return;
+    if (intercepted != null) {
+      if (intercepted.isNotEmpty) {
+        _ops.pasteText(intercepted);
+        _syncIMEState();
+      }
+      return;
+    }
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
     final text = data?.text;

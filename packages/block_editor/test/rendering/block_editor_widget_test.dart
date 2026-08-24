@@ -1755,6 +1755,39 @@ void main() {
       expect(sel.point.offset, 12);
     });
 
+    testWidgets('host paste text takes precedence over plain clipboard', (
+      tester,
+    ) async {
+      mockClipboard(tester, initialText: 'fallback');
+      final focusNode = FocusNode();
+      addTearDown(focusNode.dispose);
+      controller.collapseSelection('b1', 5);
+      await tester.pumpWidget(
+        wrap(
+          BlockEditorWidget(
+            controller: controller,
+            focusNode: focusNode,
+            onPasteText: () async => '![shot](attachment://artifact-1)',
+          ),
+        ),
+      );
+      focusNode.requestFocus();
+      await tester.pump();
+
+      await sendMetaShortcut(tester, LogicalKeyboardKey.keyV);
+      await tester.idle();
+      await tester.pump();
+
+      expect(
+        BlockMarkdownCodec.encode(controller.document),
+        contains('![shot](attachment://artifact-1)'),
+      );
+      expect(
+        BlockMarkdownCodec.encode(controller.document),
+        isNot(contains('fallback')),
+      );
+    });
+
     testWidgets('Meta+X cuts expanded selection immediately', (tester) async {
       mockClipboard(tester);
       final focusNode = FocusNode();

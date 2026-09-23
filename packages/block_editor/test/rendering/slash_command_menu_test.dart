@@ -20,6 +20,7 @@ Widget _menuWidget({
   required VoidCallback onDismiss,
   String triggerBlockId = 'a',
   int triggerOffset = 1,
+  Set<String>? allowedBlockTypes,
 }) {
   final ops = EditorEditingOperations(ctrl);
   final editorKey = GlobalKey();
@@ -41,6 +42,7 @@ Widget _menuWidget({
             triggerBlockId: triggerBlockId,
             triggerOffset: triggerOffset,
             onDismiss: onDismiss,
+            allowedBlockTypes: allowedBlockTypes,
           ),
         ),
       ),
@@ -77,6 +79,32 @@ void main() {
       await tester.pump();
 
       expect(find.text('No results'), findsOneWidget);
+    });
+
+    testWidgets('allowlist hides youtube, math, and markdown notation', (
+      tester,
+    ) async {
+      final ctrl = _ctrl([_emptyPara('a')]);
+      ctrl.collapseSelection('a', 0);
+
+      await tester.pumpWidget(
+        _menuWidget(
+          ctrl: ctrl,
+          onDismiss: () {},
+          allowedBlockTypes: <String>{
+            BlockTypes.paragraph,
+            BlockTypes.heading1,
+            BlockTypes.image,
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Text'), findsOneWidget);
+      expect(find.text('Heading 1'), findsOneWidget);
+      expect(find.text('YouTube'), findsNothing);
+      expect(find.text('Math'), findsNothing);
+      expect(find.text('h1, #, large section title'), findsNothing);
     });
   });
 

@@ -85,6 +85,7 @@ class BlockEditorWidget extends StatefulWidget {
     this.onColorPickerRequested,
     this.sourceEditingConfig,
     this.imageConfig,
+    this.slashCommandAllowlist,
   });
 
   /// The controller that owns the document and selection state.
@@ -153,6 +154,9 @@ class BlockEditorWidget extends StatefulWidget {
   /// Optional host rendering for image locations such as managed attachment
   /// references that the block editor cannot resolve on its own.
   final ImageBlockConfig? imageConfig;
+
+  /// When set, the slash menu only lists these block types.
+  final Set<String>? slashCommandAllowlist;
 
   @override
   State<BlockEditorWidget> createState() => _BlockEditorWidgetState();
@@ -367,10 +371,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     // document drag while an embedded editor is focused.
     if (_embeddedInputFocusDepth > 0) return;
     if ((event.buttons & kPrimaryButton) == 0) return;
-    final point = _selectionPointAtGlobal(
-      event.position,
-      requireTextHit: true,
-    );
+    final point = _selectionPointAtGlobal(event.position, requireTextHit: true);
     if (point == null) return;
     // Never anchor a document drag on a structural block — those surfaces
     // use their own TextField selection for word/range picks.
@@ -1582,9 +1583,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     return SelectionPoint(
       blockId: block.id,
       offset: offset,
-      affinity: t < 0.5
-          ? TextAffinity.downstream
-          : TextAffinity.upstream,
+      affinity: t < 0.5 ? TextAffinity.downstream : TextAffinity.upstream,
     );
   }
 
@@ -1719,7 +1718,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
           .map((b) => b.id)
           .toList();
       final resolved = sel.resolveOrder(ids);
-      if (resolved.start.blockId != blockId || resolved.end.blockId != blockId) {
+      if (resolved.start.blockId != blockId ||
+          resolved.end.blockId != blockId) {
         return false;
       }
       if (_usesBlockLevelSelection(node.type) && length == 0) {
@@ -1862,6 +1862,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     final list = ListView.builder(
       controller: _scrollController,
       padding: widget.padding,
+      physics: const ClampingScrollPhysics(),
       itemCount: blocks.length,
       itemBuilder: (context, index) {
         final rawNode = blocks[index];
@@ -1912,6 +1913,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
                   controller: widget.controller,
                   selection: selection,
                   covered: covered,
+                  editorFocusNode: _focusNode,
                   cursorColor: cursorColor,
                   selectionColor: selectionColor,
                   onEvent: _handleEvent,
@@ -1964,6 +1966,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         triggerBlockId: _slashTriggerBlockId ?? '',
         triggerOffset: _slashTriggerOffset,
         onDismiss: _hideSlashMenu,
+        allowedBlockTypes: widget.slashCommandAllowlist,
       ),
       child: OverlayPortal(
         controller: _actionMenuController,
@@ -2100,6 +2103,7 @@ class _BlockItemWidget extends StatefulWidget {
     required this.controller,
     required this.selection,
     required this.covered,
+    required this.editorFocusNode,
     required this.cursorColor,
     required this.selectionColor,
     required this.onEvent,
@@ -2110,6 +2114,7 @@ class _BlockItemWidget extends StatefulWidget {
   final BlockController controller;
   final EditorSelection selection;
   final bool covered;
+  final FocusNode editorFocusNode;
   final Color cursorColor;
   final Color selectionColor;
   final void Function(BlockEvent) onEvent;
@@ -2175,19 +2180,28 @@ class _BlockItemWidgetState extends State<_BlockItemWidget> {
     final effectiveSelection = widget.covered
         ? EditorSelection.none
         : widget.selection;
+    final renderer = BlockRenderer(
+      node: _node,
+      onEvent: widget.onEvent,
+      selection: effectiveSelection,
+    );
     return BlockSelectionOverlay(
       isCovered: widget.covered,
       highlightColor: widget.selectionColor,
-      child: BlockCursor(
-        blockId: _node.id,
-        delta: _node.delta ?? TextDelta.empty(),
-        selection: effectiveSelection,
-        cursorColor: widget.cursorColor,
-        child: BlockRenderer(
-          node: _node,
-          onEvent: widget.onEvent,
-          selection: effectiveSelection,
-        ),
+      child: ListenableBuilder(
+        listenable: widget.editorFocusNode,
+        child: renderer,
+        builder: (context, child) {
+          return BlockCursor(
+            blockId: _node.id,
+            delta: _node.delta ?? TextDelta.empty(),
+            selection: effectiveSelection,
+            cursorColor: widget.editorFocusNode.hasPrimaryFocus
+                ? widget.cursorColor
+                : const Color(0x00000000),
+            child: child,
+          );
+        },
       ),
     );
   }

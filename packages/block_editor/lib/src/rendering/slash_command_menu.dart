@@ -45,6 +45,7 @@ class SlashCommandMenu extends StatefulWidget {
     required this.triggerBlockId,
     required this.triggerOffset,
     required this.onDismiss,
+    this.allowedBlockTypes,
   });
 
   /// The controller used to read document state and perform block operations.
@@ -72,6 +73,9 @@ class SlashCommandMenu extends StatefulWidget {
 
   /// Called when the menu should be hidden without performing any insertion.
   final VoidCallback onDismiss;
+
+  /// When set, only these block types appear in the menu.
+  final Set<String>? allowedBlockTypes;
 
   @override
   State<SlashCommandMenu> createState() => _SlashCommandMenuState();
@@ -125,6 +129,8 @@ class _SlashCommandMenuState extends State<SlashCommandMenu> {
     for (final plugin in BlockRegistry.instance.plugins) {
       final config = plugin.slashCommandItem();
       if (config == null || config.trigger != '/') continue;
+      final allowed = widget.allowedBlockTypes;
+      if (allowed != null && !allowed.contains(plugin.blockType)) continue;
       if (seen.contains(plugin.blockType)) continue;
       seen.add(plugin.blockType);
       final group = plugin.slashCommandGroup() ?? config.group ?? 'Other';
@@ -359,46 +365,59 @@ class _SlashCommandMenuState extends State<SlashCommandMenu> {
     final position = _computePosition(context);
     final editorTheme = BlockEditorThemeData.fromContext(context);
 
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: _dismiss,
-            behavior: HitTestBehavior.opaque,
-            child: const ColoredBox(color: Colors.transparent),
+    return ScrollConfiguration(
+      behavior: const _QuietOverlayScrollBehavior(),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: _dismiss,
+              behavior: HitTestBehavior.opaque,
+              child: const ColoredBox(color: Colors.transparent),
+            ),
           ),
-        ),
-        Positioned(
-          left: position.dx,
-          top: position.dy,
-          width: _menuWidth,
-          child: Focus(
-            focusNode: _focusNode,
-            onKeyEvent: _handleKey,
-            child: Material(
-              elevation: 6,
-              color: editorTheme.popover,
-              shadowColor: Colors.black.withValues(alpha: 0.20),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-                side: BorderSide(color: editorTheme.border),
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: _maxMenuHeight),
-                child: _filtered.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          'No results',
-                          style: editorTheme.mutedStyle,
-                        ),
-                      )
-                    : _buildList(),
+          Positioned(
+            left: position.dx,
+            top: position.dy,
+            width: _menuWidth,
+            child: Focus(
+              focusNode: _focusNode,
+              onKeyEvent: _handleKey,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: editorTheme.popover,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: editorTheme.border),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxHeight: _maxMenuHeight,
+                    ),
+                    child: _filtered.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              'No results',
+                              style: editorTheme.mutedStyle,
+                            ),
+                          )
+                        : _buildList(),
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -419,21 +438,21 @@ class _SlashCommandMenuState extends State<SlashCommandMenu> {
           entry: entry,
           isHighlighted: i == _highlighted,
           onTap: () => _confirm(entry),
-          onHover: () => setState(() => _highlighted = i),
+          onHover: () {
+            if (_highlighted == i) return;
+            setState(() => _highlighted = i);
+          },
         ),
       );
       entryIndex++;
     }
 
-    return Scrollbar(
+    return ListView(
       controller: _scrollController,
-      thumbVisibility: _filtered.length > 5,
-      child: ListView(
-        controller: _scrollController,
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        children: rows,
-      ),
+      physics: const ClampingScrollPhysics(),
+      shrinkWrap: true,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      children: rows,
     );
   }
 }
@@ -453,6 +472,36 @@ BlockNode _newNodeForSlashCommand({required String blockType, String? id}) {
     );
   }
   return BlockNode(id: id, type: blockType);
+}
+
+final class _QuietOverlayScrollBehavior extends ScrollBehavior {
+  const _QuietOverlayScrollBehavior();
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    return child;
+  }
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    return child;
+  }
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const ClampingScrollPhysics();
+  }
+
+  @override
+  TargetPlatform getPlatform(BuildContext context) => TargetPlatform.macOS;
 }
 
 class _MenuEntry {
@@ -508,38 +557,28 @@ class _EntryRow extends StatelessWidget {
     final editorTheme = BlockEditorThemeData.fromContext(context);
 
     return MouseRegion(
-      onEnter: (_) => onHover(),
+      onHover: (_) => onHover(),
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: onTap,
-        child: AnimatedContainer(
-          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-            color: isHighlighted ? editorTheme.accent : Colors.transparent,
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          duration: const Duration(milliseconds: 150),
-          curve: Curves.easeOutCubic,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(width: 24, height: 24, child: entry.config.icon),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(entry.config.label, style: editorTheme.smallStyle),
-                    if (entry.config.description != null)
-                      Text(
-                        entry.config.description!,
-                        style: editorTheme.xSmallStyle,
-                      ),
-                  ],
+        child: ColoredBox(
+          color: isHighlighted
+              ? editorTheme.accent.withValues(alpha: 0.16)
+              : Colors.transparent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                SizedBox(width: 20, height: 20, child: entry.config.icon),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    entry.config.label,
+                    style: editorTheme.smallStyle,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

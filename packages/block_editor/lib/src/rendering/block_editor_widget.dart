@@ -845,7 +845,12 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     if (mounted) setState(() => _composingRange = TextRange.empty);
   }
 
+  // `TextInputClient.onFocusReceived` exists from Flutter 3.45 onward (iOS
+  // Safari autofill refocus). This state `implements` the mixin, so newer SDKs
+  // require the member; on 3.41.x it is not in the interface yet. Keep the
+  // method and annotation for both lines until the 3.41 floor is dropped.
   @override
+  // ignore: override_on_non_overriding_member
   bool onFocusReceived() {
     if (mounted && !_focusNode.hasFocus && _focusNode.canRequestFocus) {
       _focusNode.requestFocus();

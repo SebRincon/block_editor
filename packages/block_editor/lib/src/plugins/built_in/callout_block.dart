@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
+import '../../rendering/embedded_document_editing.dart';
 
 import '../../rendering/editor_span_builder.dart';
 
@@ -95,6 +96,11 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
   late final TextEditingController _titleController;
   late final FocusNode _titleFocusNode;
   final _bodyTextKey = GlobalKey();
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _titleController,
+    _titleFocusNode,
+    () => widget.node.id,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedTitleFocus = false;
 
@@ -120,24 +126,27 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
   void initState() {
     super.initState();
     _titleController = TextEditingController(text: _resolvedTitle(widget.node));
-    _titleFocusNode = FocusNode();
+    _titleFocusNode = FocusNode(
+      onKeyEvent: (_, event) =>
+          _documentEditing.historyKey(event) ?? KeyEventResult.ignored,
+    );
     _titleFocusNode.addListener(_handleTitleFocusChanged);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   @override
   void didUpdateWidget(covariant _CalloutBlockWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextTitle = _resolvedTitle(widget.node);
-    if (!_titleFocusNode.hasFocus && nextTitle != _titleController.text) {
-      _titleController.text = nextTitle;
+    if (nextTitle != _resolvedTitle(oldWidget.node)) {
+      _documentEditing.sync(nextTitle);
     }
   }
 
@@ -146,6 +155,7 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
     if (_reportedTitleFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _titleFocusNode.removeListener(_handleTitleFocusChanged);
     _titleFocusNode.dispose();
     _titleController.dispose();

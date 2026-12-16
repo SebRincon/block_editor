@@ -148,7 +148,7 @@ final class BlockController {
   }
 
   DateTime? _lastTypingAt;
-  String? _lastTypingBlockId;
+  (String, String?)? _lastTypingTarget;
 
   /// Emits a [DocumentChange] on every structural document mutation.
   ///
@@ -163,12 +163,36 @@ final class BlockController {
   Stream<EditorSelection> get selectionStream =>
       _selectionStreamController.stream;
 
+  // Session state survives lazy-list recycling and never changes Markdown.
+  final _expandedToggles = <String>{};
+
+  /// Whether the toggle was opened by the user or by navigation.
+  bool toggleExpanded(String id) => _expandedToggles.contains(id);
+
+  /// Sets the visible state of a toggle without recording a document edit.
+  void setToggleExpanded(String id, bool expanded) {
+    if (expanded) {
+      _expandedToggles.add(id);
+    } else {
+      _expandedToggles.remove(id);
+      final selection = _selection;
+      if (selection is CollapsedSelection &&
+          _ancestorIdsOf(selection.point.blockId).contains(id)) {
+        collapseSelection(
+          id,
+          _document.findById(id)?.delta?.plainText.length ?? 0,
+        );
+      }
+    }
+  }
+
   /// Requests the editor shell to scroll a block into view (e.g. find match).
   Stream<String> get revealRequests => _revealStreamController.stream;
 
   /// Asks the rendering shell to scroll [blockId] into view.
   void revealBlock(String blockId) {
     if (!_revealStreamController.isClosed) {
+      _expandedToggles.addAll(_ancestorIdsOf(blockId));
       _revealStreamController.add(blockId);
     }
   }
@@ -241,7 +265,7 @@ final class BlockController {
 
   void _breakTypingCoalesce() {
     _lastTypingAt = null;
-    _lastTypingBlockId = null;
+    _lastTypingTarget = null;
   }
 
   void _pushSnapshot() {
@@ -282,6 +306,9 @@ final class BlockController {
     _document = change.document;
     _revision++;
     _reconcileSelection();
+    if (isComposing && _document.findById(_composingBlock!) == null) {
+      endComposition();
+    }
     _streamController.add(change);
     // Notify the changed blocks AND their ancestors. Only root blocks have
     // list items subscribed, so editing a nested child (a toggle's body)
@@ -674,46 +701,42 @@ final class BlockController {
     final node = _document.findById(id);
     if (node == null) return;
     if (node.delta == delta) return;
+    _recordTyping(id, null);
+    update(id, node.copyWith(delta: delta), recordUndo: false);
+  }
+
+  void _recordTyping(String id, String? field) {
     final now = DateTime.now();
     final composing = _composingBlock == id;
     final coalesce =
         _batchDepth == 0 &&
         (composing
             ? _compositionEdited
-            : _lastTypingBlockId == id &&
+            : _lastTypingTarget == (id, field) &&
                   _lastTypingAt != null &&
                   now.difference(_lastTypingAt!) < typingCoalesceWindow);
     if (!coalesce) _pushSnapshot();
     if (composing) _compositionEdited = true;
     _lastTypingAt = now;
-    _lastTypingBlockId = id;
-    // recordUndo: false — we already pushed (or are coalescing).
-    final before = node;
-    final updatedNode = node.copyWith(delta: delta);
-    final updated = _replaceInList(_document.blocks, id, (_) => updatedNode);
-    _emit(
-      DocumentChange(
-        type: ChangeType.update,
-        document: _document.copyWith(blocks: updated),
-        affectedIds: [id],
-        operations: [
-          BlockDocumentOperation(
-            type: BlockOperationType.update,
-            blockId: id,
-            before: before,
-            after: updatedNode,
-          ),
-        ],
-      ),
-    );
+    _lastTypingTarget = (id, field);
   }
 
   /// Merges [attributes] into the block attributes of the block identified
   /// by [id]. Existing keys not present in [attributes] are preserved.
-  void updateAttributes(String id, Map<String, dynamic> attributes) {
+  ///
+  /// Pass [typingField] for continuous typing in the same embedded title or
+  /// table cell. Structural operations omit it and always start a new step.
+  void updateAttributes(
+    String id,
+    Map<String, dynamic> attributes, {
+    String? typingField,
+  }) {
     final node = _document.findById(id);
     if (node == null) return;
-    update(id, node.copyWith(attributes: {...node.attributes, ...attributes}));
+    final next = node.copyWith(attributes: {...node.attributes, ...attributes});
+    if (node == next) return;
+    if (typingField != null) _recordTyping(id, typingField);
+    update(id, next, recordUndo: typingField == null);
   }
 
   /// Merges attributes into several blocks as a single undoable mutation.
@@ -863,6 +886,9 @@ final class BlockController {
         ],
       ),
     );
+    if (restored.selection case CollapsedSelection(:final point)) {
+      _expandedToggles.addAll(_ancestorIdsOf(point.blockId));
+    }
     _selectionStreamController.add(_selection);
     _notifyAllBlockStreams();
   }
@@ -909,8 +935,19 @@ final class BlockController {
         selection.point.blockId != _composingBlock) {
       endComposition();
     }
+    final previous = _selection;
     _selection = selection;
     _selectionStreamController.add(_selection);
+    if (selection is CollapsedSelection &&
+        (previous is! CollapsedSelection ||
+            previous.point.blockId != selection.point.blockId)) {
+      final id = selection.point.blockId;
+      if (_ancestorIdsOf(
+        id,
+      ).any((parent) => !_expandedToggles.contains(parent))) {
+        revealBlock(id);
+      }
+    }
   }
 
   /// Collapses the selection to a caret at [offset] inside [blockId].

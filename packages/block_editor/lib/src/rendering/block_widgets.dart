@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:block_editor/block_editor.dart';
+import 'embedded_document_editing.dart';
 import 'embedded_text_editing_shortcuts.dart';
 import 'editor_span_builder.dart';
 import 'source_syntax_highlighter.dart';
@@ -1550,6 +1551,11 @@ class _PreviewSourceBlock extends StatefulWidget {
 class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.blockId,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
   bool _splitPreviewActive = false;
@@ -1571,11 +1577,13 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
       label: widget.label,
     );
     _focusNode = FocusNode(
-      onKeyEvent: (_, event) => handleEmbeddedTextEditingShortcut(
-        _controller,
-        event,
-        onTextChanged: _handleChanged,
-      ),
+      onKeyEvent: (_, event) =>
+          _documentEditing.historyKey(event) ??
+          handleEmbeddedTextEditingShortcut(
+            _controller,
+            event,
+            onTextChanged: _handleChanged,
+          ),
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -1583,18 +1591,16 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   @override
   void didUpdateWidget(covariant _PreviewSourceBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextSource = widget.delta.plainText;
-    if (!_focusNode.hasFocus && nextSource != _controller.text) {
-      _controller.text = nextSource;
-    }
+    if (widget.delta != oldWidget.delta) _documentEditing.sync(nextSource);
   }
 
   @override
@@ -1602,6 +1608,7 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -3423,6 +3430,11 @@ class RawMarkdownWidget extends StatefulWidget {
 class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.blockId,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
 
@@ -3443,11 +3455,13 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
       language: 'markdown',
     );
     _focusNode = FocusNode(
-      onKeyEvent: (_, event) => handleEmbeddedTextEditingShortcut(
-        _controller,
-        event,
-        onTextChanged: _handleChanged,
-      ),
+      onKeyEvent: (_, event) =>
+          _documentEditing.historyKey(event) ??
+          handleEmbeddedTextEditingShortcut(
+            _controller,
+            event,
+            onTextChanged: _handleChanged,
+          ),
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -3455,18 +3469,16 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   @override
   void didUpdateWidget(covariant RawMarkdownWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextSource = widget.delta.plainText;
-    if (!_focusNode.hasFocus && nextSource != _controller.text) {
-      _controller.text = nextSource;
-    }
+    if (widget.delta != oldWidget.delta) _documentEditing.sync(nextSource);
   }
 
   @override
@@ -3474,6 +3486,7 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -3659,10 +3672,11 @@ class TableWidget extends StatefulWidget {
 }
 
 class _TableWidgetState extends State<TableWidget> {
-  /// Control gutters are **always** reserved for editable tables so hover/focus
-  /// never reflows the block (Notion keeps chrome out of flow; we need layout
-  /// space for ListView hit-testing). Idle chrome is simply undrawn.
-  /// Notion-like: column handle above, row handle left, edge + right/bottom.
+  // The overlay follows the grid. None of these dimensions participate in
+  // table layout, so controls neither indent idle tables nor reflow on hover.
+  final _controlPortal = OverlayPortalController();
+  final _gridLink = LayerLink();
+  bool _overControls = false;
   static const double _columnControlGutter = 34;
   static const double _rowHandleGutter = 34;
   static const double _edgeAddGutter = 36;
@@ -3765,8 +3779,6 @@ class _TableWidgetState extends State<TableWidget> {
         : sourceRows.map((row) => _normalizeRow(row, columnCount)).toList();
     final activeRowIndex = _activeRow(effectiveRows.length);
     final activeColumnIndex = _activeColumn(columnCount);
-    // Editable tables always reserve control gutters (stable layout). Controls
-    // only *paint* while hovering or a cell is focused.
     final allowControls = !readOnly;
     final hasFocusedField = _anyCellFocused();
     final hasTrackedCell =
@@ -3776,8 +3788,7 @@ class _TableWidgetState extends State<TableWidget> {
     // Row/column band wash only while a field is focused — hover alone should
     // only tint the single cell under the pointer (via per-cell hover state).
     final showCrossBand = hasFocusedField;
-    final reserveControlGutters = allowControls;
-    if (allowControls) {
+    if (showControls) {
       _scheduleControlAnchorUpdate(activeRowIndex, activeColumnIndex);
     }
 
@@ -3795,72 +3806,89 @@ class _TableWidgetState extends State<TableWidget> {
                 ? null
                 : (_) {
                     if (!_hoveringTable) {
+                      _controlPortal.show();
                       setState(() => _hoveringTable = true);
                     }
                   },
-            onExit: readOnly ? null : (_) => _clearHoverControls(),
+            onExit: readOnly ? null : (_) => _leaveTable(),
             child: _wrapReadonlyTap(
               readOnly: readOnly,
-              child: Stack(
-                key: _tableShellKey,
-                clipBehavior: Clip.none,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.only(
-                      top: reserveControlGutters ? _columnControlGutter : 0,
-                      left: reserveControlGutters ? _rowHandleGutter : 0,
-                      right: reserveControlGutters ? _edgeAddGutter : 0,
-                      bottom: reserveControlGutters ? _edgeAddGutter : 0,
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(editorTheme.radiusSm),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: editorTheme.background,
-                          border: Border.all(
-                            color: markdownTheme.tableBorder,
-                            width: 1,
-                          ),
-                          borderRadius: BorderRadius.circular(
-                            editorTheme.radiusSm,
-                          ),
+              child: OverlayPortal(
+                controller: _controlPortal,
+                overlayChildBuilder: (context) => !showControls
+                    ? const SizedBox.shrink()
+                    : _controlLayer(
+                        rowCount: effectiveRows.length,
+                        columnCount: columnCount,
+                        alignments: sourceAlignments,
+                        activeRowIndex: activeRowIndex,
+                        activeColumnIndex: activeColumnIndex,
+                      ),
+                child: CompositedTransformTarget(
+                  link: _gridLink,
+                  key: _tableShellKey,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: editorTheme.background,
+                        border: Border.all(
+                          color: markdownTheme.tableBorder,
+                          width: 1,
                         ),
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          // No rubber-band bounce on wide tables (match IDE).
-                          physics: const ClampingScrollPhysics(
-                            parent: RangeMaintainingScrollPhysics(),
-                          ),
-                          child: Table(
-                            defaultColumnWidth: const IntrinsicColumnWidth(),
-                            columnWidths: {
-                              for (
-                                var column = 0;
-                                column < columnCount;
-                                column++
-                              )
-                                if (_columnWidths[column] != null)
-                                  column: FixedColumnWidth(
-                                    _columnWidths[column]!,
-                                  ),
-                            },
-                            border: TableBorder(
-                              horizontalInside: BorderSide(
-                                color: markdownTheme.tableBorder,
-                                width: 0.8,
-                              ),
-                              verticalInside: BorderSide(
-                                color: markdownTheme.tableBorder,
-                                width: 0.8,
-                              ),
+                        borderRadius: BorderRadius.circular(
+                          editorTheme.radiusSm,
+                        ),
+                      ),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        // No rubber-band bounce on wide tables (match IDE).
+                        physics: const ClampingScrollPhysics(
+                          parent: RangeMaintainingScrollPhysics(),
+                        ),
+                        child: Table(
+                          defaultColumnWidth: const IntrinsicColumnWidth(),
+                          columnWidths: {
+                            for (var column = 0; column < columnCount; column++)
+                              if (_columnWidths[column] != null)
+                                column: FixedColumnWidth(
+                                  _columnWidths[column]!,
+                                ),
+                          },
+                          border: TableBorder(
+                            horizontalInside: BorderSide(
+                              color: markdownTheme.tableBorder,
+                              width: 0.8,
                             ),
-                            children: [
+                            verticalInside: BorderSide(
+                              color: markdownTheme.tableBorder,
+                              width: 0.8,
+                            ),
+                          ),
+                          children: [
+                            _buildRow(
+                              context,
+                              cells: effectiveHeaders,
+                              columnCount: columnCount,
+                              rowIndex: -1,
+                              header: true,
+                              readOnly: readOnly,
+                              rowCount: effectiveRows.length,
+                              activeRowIndex: activeRowIndex,
+                              activeColumnIndex: activeColumnIndex,
+                              alignments: sourceAlignments,
+                              showCrossBand: showCrossBand,
+                            ),
+                            for (
+                              var index = 0;
+                              index < effectiveRows.length;
+                              index++
+                            )
                               _buildRow(
                                 context,
-                                cells: effectiveHeaders,
+                                cells: effectiveRows[index],
                                 columnCount: columnCount,
-                                rowIndex: -1,
-                                header: true,
+                                rowIndex: index,
                                 readOnly: readOnly,
                                 rowCount: effectiveRows.length,
                                 activeRowIndex: activeRowIndex,
@@ -3868,38 +3896,12 @@ class _TableWidgetState extends State<TableWidget> {
                                 alignments: sourceAlignments,
                                 showCrossBand: showCrossBand,
                               ),
-                              for (
-                                var index = 0;
-                                index < effectiveRows.length;
-                                index++
-                              )
-                                _buildRow(
-                                  context,
-                                  cells: effectiveRows[index],
-                                  columnCount: columnCount,
-                                  rowIndex: index,
-                                  readOnly: readOnly,
-                                  rowCount: effectiveRows.length,
-                                  activeRowIndex: activeRowIndex,
-                                  activeColumnIndex: activeColumnIndex,
-                                  alignments: sourceAlignments,
-                                  showCrossBand: showCrossBand,
-                                ),
-                            ],
-                          ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                  if (showControls)
-                    ..._buildControlOverlays(
-                      rowCount: effectiveRows.length,
-                      columnCount: columnCount,
-                      alignments: sourceAlignments,
-                      activeRowIndex: activeRowIndex,
-                      activeColumnIndex: activeColumnIndex,
-                    ),
-                ],
+                ),
               ),
             ),
           ),
@@ -3951,6 +3953,7 @@ class _TableWidgetState extends State<TableWidget> {
 
     void apply() {
       if (!mounted) return;
+      if (!_controlPortal.isShowing) _controlPortal.show();
       if (_activeRowIndex == nextRow &&
           _activeColumnIndex == nextColumn &&
           _showRowControls == nextShowRowControls &&
@@ -4116,6 +4119,16 @@ class _TableWidgetState extends State<TableWidget> {
     return false;
   }
 
+  void _leaveTable() {
+    // The overlay and grid are separate hit-test branches. Allow the new
+    // region's enter event to run before clearing the active anchors.
+    _hoveringTable = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_hoveringTable && !_overControls) _clearHoverControls();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   void _clearHoverControls() {
     // Cancel any deferred hover activation so it cannot re-apply after leave.
     _hoverActivationEpoch++;
@@ -4129,6 +4142,7 @@ class _TableWidgetState extends State<TableWidget> {
     // Pure hover activation (no focused field) still clears, for the
     // "hides controls outside hover" contract.
     final keepForFocus = _anyCellFocused();
+    if (!keepForFocus) _controlPortal.hide();
     if (!_hoveringTable &&
         !keepForFocus &&
         _activeRowIndex == null &&
@@ -4288,6 +4302,16 @@ class _TableWidgetState extends State<TableWidget> {
                 ? (delta) => _resizeRow(rowIndex, delta)
                 : null,
             onRowResizeEnd: !header ? () => _commitRowResize(rowIndex) : null,
+            onBlur: () {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted &&
+                    !_overControls &&
+                    !_hoveringTable &&
+                    !_anyCellFocused()) {
+                  _clearHoverControls();
+                }
+              });
+            },
             onActivate: () => _activateCell(
               rowIndex: rowIndex,
               columnIndex: column,
@@ -4326,31 +4350,104 @@ class _TableWidgetState extends State<TableWidget> {
     return lineHeight * maxLines + markdownTheme.scaleSurfaceDimension(18);
   }
 
-  List<Widget> _buildControlOverlays({
+  Widget _controlLayer({
     required int rowCount,
     required int columnCount,
     required List<String> alignments,
     required int? activeRowIndex,
     required int? activeColumnIndex,
   }) {
-    final overlays = <Widget>[];
-    final shellBox =
+    final grid =
         _tableShellKey.currentContext?.findRenderObject() as RenderBox?;
-    final shellSize = shellBox?.size ?? Size.zero;
-    final maxTop = shellSize.height > _controlHeight
-        ? shellSize.height - _controlHeight
-        : 0.0;
-    final tableLeft = _rowHandleGutter.toDouble();
-    final tableTop = _columnControlGutter.toDouble();
-    final tableRight = math.max(tableLeft, shellSize.width - _edgeAddGutter);
-    final tableBottom = math.max(tableTop, shellSize.height - _edgeAddGutter);
-    final tableWidth = math.max(0.0, tableRight - tableLeft);
-    final tableHeight = math.max(0.0, tableBottom - tableTop);
+    if (grid == null || !grid.hasSize) return const SizedBox.shrink();
+    final global = grid.localToGlobal(Offset.zero);
+    final size = grid.size;
+    final edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
+    // At the window's left or top edge a handle would be unreachable. Flip
+    // it to the opposite edge without changing the grid's origin or size.
+    final flipRow = global.dx < _rowHandleGutter;
+    final flipColumn = global.dy < _columnControlGutter;
+    final left = flipRow ? 0.0 : _rowHandleGutter;
+    final top = flipColumn ? 0.0 : _columnControlGutter;
+    final shellSize = Size(
+      size.width + _rowHandleGutter + _edgeAddGutter,
+      size.height + _columnControlGutter + _edgeAddGutter,
+    );
+    final gridRect = Offset(left, top) & size;
+    return Positioned.fill(
+      child: CompositedTransformFollower(
+        link: _gridLink,
+        showWhenUnlinked: false,
+        offset: Offset(-left, -top),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: 0,
+              top: 0,
+              width: shellSize.width,
+              height: shellSize.height,
+              child: MouseRegion(
+                opaque: false,
+                hitTestBehavior: HitTestBehavior.translucent,
+                onEnter: (_) => _overControls = true,
+                onExit: (_) {
+                  _overControls = false;
+                  if (!_hoveringTable) _leaveTable();
+                },
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: _buildControlOverlays(
+                    rowCount: rowCount,
+                    columnCount: columnCount,
+                    alignments: alignments,
+                    activeRowIndex: activeRowIndex,
+                    activeColumnIndex: activeColumnIndex,
+                    shellSize: shellSize,
+                    gridRect: gridRect,
+                    flipRow: flipRow,
+                    flipColumn: flipColumn,
+                    edgeRoom: edgeRoom,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
+  List<Widget> _buildControlOverlays({
+    required int rowCount,
+    required int columnCount,
+    required List<String> alignments,
+    required int? activeRowIndex,
+    required int? activeColumnIndex,
+    required Size shellSize,
+    required Rect gridRect,
+    required bool flipRow,
+    required bool flipColumn,
+    required double edgeRoom,
+  }) {
+    final overlays = <Widget>[];
+    final maxTop = math.max(0.0, shellSize.height - _controlHeight);
+    final tableLeft = gridRect.left;
+    final tableTop = gridRect.top;
+    final tableRight = gridRect.right;
+    final tableBottom = gridRect.bottom;
+    final tableWidth = gridRect.width;
+    final tableHeight = gridRect.height;
+    final rightOffset = flipRow ? _rowHandleGutter : 0.0;
+    final bottomOffset = flipColumn ? _columnControlGutter : 0.0;
+    final edgeLimit = tableRight + edgeRoom - _edgeAddSize;
     // Notion-style edge + rails: append column / row at the table end.
     overlays.add(
       Positioned(
-        left: tableRight + (_edgeAddGutter - _edgeAddSize) / 2,
+        left: math.min(
+          edgeLimit,
+          tableRight + rightOffset + (_edgeAddGutter - _edgeAddSize) / 2,
+        ),
         top: tableTop + (tableHeight - _edgeAddSize) / 2,
         child: _TableEdgeAddButton(
           tooltip: 'Add column',
@@ -4368,7 +4465,7 @@ class _TableWidgetState extends State<TableWidget> {
     overlays.add(
       Positioned(
         left: tableLeft + (tableWidth - _edgeAddSize) / 2,
-        top: tableBottom + (_edgeAddGutter - _edgeAddSize) / 2,
+        top: tableBottom + bottomOffset + (_edgeAddGutter - _edgeAddSize) / 2,
         child: _TableEdgeAddButton(
           tooltip: 'Add row',
           onPressed: () => _emitTableAction(
@@ -4382,14 +4479,16 @@ class _TableWidgetState extends State<TableWidget> {
 
     if (activeColumnIndex != null && _activeColumnRect != null) {
       final column = activeColumnIndex;
-      final rect = _activeColumnRect!;
+      final rect = _activeColumnRect!.shift(gridRect.topLeft);
       final maxLeft = shellSize.width > _columnControlWidth
           ? shellSize.width - _columnControlWidth
           : 0.0;
       overlays.add(
         Positioned(
           left: (rect.center.dx - _columnControlWidth / 2).clamp(0.0, maxLeft),
-          top: (rect.top - _controlHeight - _controlGap).clamp(0.0, maxTop),
+          top: flipColumn
+              ? tableBottom + _controlGap
+              : (rect.top - _controlHeight - _controlGap).clamp(0.0, maxTop),
           child: _TableInlineControls(
             axis: Axis.horizontal,
             addTooltip: 'Add column right',
@@ -4473,12 +4572,16 @@ class _TableWidgetState extends State<TableWidget> {
       final column = activeColumnIndex ?? 0;
       // Prefer measured row rect; fall back to column rect / shell so row
       // controls still appear when hovering a non-last-column cell.
-      final rect = _activeRowRect ?? _activeColumnRect;
+      final rect = (_activeRowRect ?? _activeColumnRect)?.shift(
+        gridRect.topLeft,
+      );
       final top = rect != null
           ? (rect.center.dy - _controlHeight / 2).clamp(0.0, maxTop)
           : (shellSize.height / 2 - _controlHeight / 2).clamp(0.0, maxTop);
       // Notion: row grip + actions sit on the LEFT of the grid.
-      final left = math.max(2.0, (_rowHandleGutter - _rowControlWidth) / 2);
+      final left = flipRow
+          ? math.min(tableRight + 2, tableRight + edgeRoom - _rowControlWidth)
+          : math.max(2.0, (_rowHandleGutter - _rowControlWidth) / 2);
       overlays.add(
         Positioned(
           left: left,
@@ -4897,6 +5000,7 @@ class _TableCellContent extends StatefulWidget {
     required this.onRowResizeDelta,
     required this.onRowResizeEnd,
     required this.onActivate,
+    required this.onBlur,
     required this.onHover,
     required this.onNavigate,
     required this.onEvent,
@@ -4924,6 +5028,7 @@ class _TableCellContent extends StatefulWidget {
   final ValueChanged<double>? onRowResizeDelta;
   final VoidCallback? onRowResizeEnd;
   final VoidCallback onActivate;
+  final VoidCallback onBlur;
   final VoidCallback onHover;
   final ValueChanged<_TableCellNavigationIntent> onNavigate;
   final void Function(BlockEvent) onEvent;
@@ -4935,6 +5040,11 @@ class _TableCellContent extends StatefulWidget {
 class _TableCellContentState extends State<_TableCellContent> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.tableBlockId,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
   bool _editing = false;
@@ -4959,14 +5069,15 @@ class _TableCellContentState extends State<_TableCellContent> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   void _handleFocusChanged() {
     final focused = _focusNode.hasFocus;
     if (focused) widget.onActivate();
+    if (!focused) widget.onBlur();
     if (!focused && _editing && mounted) {
       setState(() => _editing = false);
     }
@@ -5019,9 +5130,7 @@ class _TableCellContentState extends State<_TableCellContent> {
   @override
   void didUpdateWidget(_TableCellContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != _controller.text && !_focusNode.hasFocus) {
-      _controller.text = widget.text;
-    }
+    if (widget.text != oldWidget.text) _documentEditing.sync(widget.text);
   }
 
   @override
@@ -5029,6 +5138,7 @@ class _TableCellContentState extends State<_TableCellContent> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _controller.dispose();
     _focusNode.dispose();
@@ -5052,6 +5162,8 @@ class _TableCellContentState extends State<_TableCellContent> {
   }
 
   KeyEventResult _handleCellKeyEvent(FocusNode node, KeyEvent event) {
+    final history = _documentEditing.historyKey(event);
+    if (history != null) return history;
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       final result = _handleTableNavigationKey(event);
       if (result == KeyEventResult.handled) return result;

@@ -1496,17 +1496,20 @@ void main() {
     ) async {
       await tester.pumpWidget(
         wrap(
-          SizedBox(
-            width: 500,
-            child: TableWidget(
-              blockId: 'table1',
-              headers: const ['A', 'B'],
-              rows: const [
-                ['1', '2'],
-                ['3', '4'],
-              ],
-              alignments: const [],
-              onEvent: (_) {},
+          Padding(
+            padding: const EdgeInsets.all(48),
+            child: SizedBox(
+              width: 500,
+              child: TableWidget(
+                blockId: 'table1',
+                headers: const ['A', 'B'],
+                rows: const [
+                  ['1', '2'],
+                  ['3', '4'],
+                ],
+                alignments: const [],
+                onEvent: (_) {},
+              ),
             ),
           ),
         ),
@@ -1523,6 +1526,46 @@ void main() {
         find.byTooltip('Add column right'),
       );
       expect(columnControlRect.bottom, lessThan(tableRect.top));
+    });
+
+    testWidgets('idle, hovered and focused tables have the same flush grid', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        wrap(
+          Align(
+            alignment: Alignment.topLeft,
+            child: TableWidget(
+              blockId: 'table1',
+              headers: const ['A', 'B'],
+              rows: const [
+                ['1', '2'],
+              ],
+              alignments: const [],
+              onEvent: (_) {},
+            ),
+          ),
+        ),
+      );
+      final table = find.byType(Table);
+      final idle = tester.getRect(table);
+      // Only the outer one-pixel border is in flow.
+      expect(idle.topLeft.dx, lessThanOrEqualTo(1));
+      final shell = find
+          .ancestor(of: table, matching: find.byType(CompositedTransformTarget))
+          .first;
+      final idleShell = tester.getRect(shell);
+      expect(idle.top - idleShell.top, lessThanOrEqualTo(1));
+      expect(idleShell.right - idle.right, lessThanOrEqualTo(1));
+      expect(idleShell.bottom - idle.bottom, lessThanOrEqualTo(1));
+      await hoverTableCell(tester, '2');
+      expect(tester.getRect(table), idle);
+      await activateTableCell(tester, '2');
+      expect(tester.getRect(table), idle);
+      expect(
+        tester.getCenter(find.byTooltip('Add row below')).dx,
+        greaterThan(idle.right),
+      );
     });
 
     testWidgets('hides table action controls outside table hover', (

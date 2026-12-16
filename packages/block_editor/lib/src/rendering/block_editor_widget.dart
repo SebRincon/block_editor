@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
+import 'composition_scope.dart';
 
 /// Selection / IME chrome shared to block items without rebuilding the list.
 @immutable
@@ -430,6 +431,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       if (parent == null) break;
       rootId = parent;
     }
+    if (rootId != blockId) setState(() {});
     void seek(int attempt) {
       if (!mounted ||
           widget.controller != controller ||
@@ -476,6 +478,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   @override
   void didUpdateWidget(BlockEditorWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.readOnly != widget.readOnly && widget.readOnly) {
+      _closeIMEConnection();
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.endComposition();
       _composingRange = TextRange.empty;
@@ -893,8 +898,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   void _openIMEConnection() {
-    if (widget.readOnly) return;
-    if (_embeddedInputFocusDepth > 0) return;
+    if (widget.readOnly || _embeddedInputFocusDepth > 0) return;
     final sel = widget.controller.selection;
     if (sel is! CollapsedSelection) return;
     _inputConnection?.close();
@@ -923,6 +927,10 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
   void _syncIMEState() {
     if (_embeddedInputFocusDepth > 0) return;
+    if (!widget.controller.isComposing && _composingRange.isValid) {
+      _composingRange = TextRange.empty;
+      _publishChrome();
+    }
     final connection = _inputConnection;
     if (connection == null || !connection.attached) return;
     final sel = widget.controller.selection;
@@ -942,8 +950,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
   @override
   void updateEditingValue(TextEditingValue value) {
-    if (widget.readOnly) return;
-    if (_embeddedInputFocusDepth > 0) return;
+    if (widget.readOnly || _embeddedInputFocusDepth > 0) return;
     final sel = widget.controller.selection;
     if (sel is! CollapsedSelection) return;
     final blockId = sel.point.blockId;
@@ -965,9 +972,21 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     }
     if (!mounted) return;
     if (!composing) widget.controller.endComposition();
-    if (_composingRange == value.composing) return;
-    _composingRange = value.composing;
-    _publishChrome(composing: value.composing);
+    if (newText == currentText &&
+        value.selection.isValid &&
+        value.selection.extentOffset <= newText.length &&
+        value.selection.extentOffset != sel.point.offset) {
+      widget.controller.collapseSelection(
+        blockId,
+        value.selection.extentOffset,
+        afterTyping: composing,
+        affinity: value.selection.affinity,
+      );
+    }
+    final range = composing ? value.composing : TextRange.empty;
+    if (_composingRange == range) return;
+    _composingRange = range;
+    _publishChrome();
   }
 
   void _applyTextChange(
@@ -1108,7 +1127,11 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
   @override
   void performAction(TextInputAction action) {
-    if (_embeddedInputFocusDepth > 0) return;
+    if (widget.readOnly ||
+        widget.controller.isComposing ||
+        _embeddedInputFocusDepth > 0) {
+      return;
+    }
     if (action == TextInputAction.newline) _ops.insertNewline();
   }
 
@@ -1299,10 +1322,12 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       rows[event.rowIndex][event.columnIndex] = event.text;
     }
 
-    widget.controller.updateAttributes(event.blockId, {
-      'headers': headers,
-      'rows': rows,
-    });
+    widget.controller.updateAttributes(
+      event.blockId,
+      {'headers': headers, 'rows': rows},
+      typingField:
+          'cell:${event.header}:${event.rowIndex}:${event.columnIndex}',
+    );
   }
 
   void _insertTableRow(TableRowInsertedEvent event) {
@@ -1593,7 +1618,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   void _updateCalloutTitle(CalloutTitleChangedEvent event) {
     final node = widget.controller.document.findById(event.blockId);
     if (node == null || node.type != BlockTypes.callout) return;
-    widget.controller.updateAttributes(event.blockId, {'title': event.title});
+    widget.controller.updateAttributes(event.blockId, {
+      'title': event.title,
+    }, typingField: 'title');
   }
 
   /// Appends an empty paragraph inside [toggleId] and focuses it.
@@ -1634,9 +1661,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    // The human always wins: mark input before any handling, so an agent
-    // action cannot slip through behind this keystroke.
-    if (widget.readOnly) {
+    // During pre-edit the platform owns Enter, Backspace and arrow keys.
+    if (widget.readOnly || widget.controller.isComposing) {
       return KeyEventResult.ignored;
     }
     if (_embeddedInputFocusDepth > 0) {
@@ -2542,7 +2568,11 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       padding: widget.padding,
       itemCount: blocks.length,
       itemBuilder: (context, index) {
-        final rawNode = blocks[index];
+        // Text changes notify mounted items directly. A recycled row must
+        // still mount from the live document, not the builder's old snapshot.
+        final liveBlocks = widget.controller.document.blocks;
+        if (index >= liveBlocks.length) return null;
+        final rawNode = liveBlocks[index];
         final blockKey = _keyForBlock(rawNode.id);
         final number = rawNode.type == BlockTypes.numberedList
             ? _resolveNumber(blocks, index)
@@ -3000,10 +3030,14 @@ class _BlockItemWidgetState extends State<_BlockItemWidget> {
         child: _AgentMarker(
           signal: widget.agentBlockId,
           blockId: _node.id,
-          child: BlockRenderer(
-            node: _node,
-            onEvent: widget.onEvent,
-            selection: effectiveSelection,
+          child: CompositionScope(
+            blockId: _node.id,
+            range: _composing,
+            child: BlockRenderer(
+              node: _node,
+              onEvent: widget.onEvent,
+              selection: effectiveSelection,
+            ),
           ),
         ),
       ),

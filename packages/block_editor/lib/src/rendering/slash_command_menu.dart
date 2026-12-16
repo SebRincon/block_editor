@@ -164,9 +164,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
     final node = widget.controller.document.findById(widget.triggerBlockId);
     final text = node?.delta?.plainText ?? '';
     final slashPos = widget.triggerOffset - 1;
-    final next = slashPos + 1 <= text.length
-        ? text.substring(slashPos + 1)
-        : '';
+    final next = text.substring(slashPos + 1, _filterEnd(text));
     if (next == _filter) return;
     _applyFilter(next);
   }
@@ -444,8 +442,18 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
     });
   }
 
+  int _filterEnd(String text) {
+    final selection = widget.controller.selection;
+    if (selection is CollapsedSelection &&
+        selection.point.blockId == widget.triggerBlockId &&
+        selection.point.offset >= widget.triggerOffset) {
+      return selection.point.offset.clamp(0, text.length);
+    }
+    return text.length;
+  }
+
   void _confirm(_MenuEntry entry) {
-    _execute(entry);
+    widget.controller.runBatch(() => _execute(entry));
     _dismiss();
   }
 
@@ -459,8 +467,11 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
     final slashPos = widget.triggerOffset - 1;
     final removeStart = slashPos < 0 ? 0 : slashPos;
 
-    if (removeStart < fullText.length) {
-      final trimmed = (node.delta ?? TextDelta.empty()).slice(0, removeStart);
+    if (removeStart < fullText.length && fullText[removeStart] == '/') {
+      final delta = node.delta!;
+      final trimmed = delta
+          .slice(0, removeStart)
+          .concat(delta.slice(_filterEnd(fullText), fullText.length));
       widget.controller.updateDelta(blockId, trimmed);
     }
 
@@ -472,7 +483,8 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
 
     final updatedNode = widget.controller.document.findById(blockId);
     final isEmpty =
-        updatedNode?.delta == null || updatedNode!.delta!.plainText.isEmpty;
+        node.children.isEmpty &&
+        (updatedNode?.delta == null || updatedNode!.delta!.plainText.isEmpty);
     final insertType = entry.blockType!;
     String focusBlockId = blockId;
 
@@ -486,14 +498,11 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
         );
         if (insertType == BlockTypes.divider) {
           // Divider has no caret — open a fresh paragraph below for typing.
-          final index = widget.controller.document.blocks.indexWhere(
-            (b) => b.id == blockId,
-          );
           final para = BlockNode(
             type: BlockTypes.paragraph,
             delta: TextDelta.empty(),
           );
-          widget.controller.insertAt(index + 1, para);
+          widget.controller.insertSibling(blockId, para);
           focusBlockId = para.id;
         }
       } else {
@@ -501,17 +510,15 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
       }
       widget.controller.collapseSelection(focusBlockId, 0);
     } else {
-      final blocks = widget.controller.document.blocks;
-      final index = blocks.indexWhere((b) => b.id == blockId);
       final newNode = _newNodeForSlashCommand(blockType: insertType);
-      widget.controller.insertAt(index + 1, newNode);
+      widget.controller.insertSibling(blockId, newNode);
       focusBlockId = newNode.id;
       if (insertType == BlockTypes.divider) {
         final para = BlockNode(
           type: BlockTypes.paragraph,
           delta: TextDelta.empty(),
         );
-        widget.controller.insertAt(index + 2, para);
+        widget.controller.insertSibling(newNode.id, para);
         focusBlockId = para.id;
       }
       widget.controller.collapseSelection(focusBlockId, 0);
@@ -519,8 +526,11 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
 
     // Embeds (code fence, table, …) need their own input focus, not just
     // model selection — otherwise `/code` inserts a mute box.
+    final controller = widget.controller;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      widget.controller.requestBlockFocus(focusBlockId);
+      if (controller.document.findById(focusBlockId) != null) {
+        controller.requestBlockFocus(focusBlockId);
+      }
     });
 
     entry.config.onSelected();

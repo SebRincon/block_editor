@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
+import 'composition_scope.dart';
 
 /// Ensures a selection fill leaves glyphs readable.
 ///
@@ -18,16 +19,6 @@ Color blockEditorSelectionFill(Color color, {double opaqueCap = 0.22}) {
   return color.withValues(alpha: opaqueCap);
 }
 
-/// Converts a [TextDelta] into an inline-styled `Text.rich` widget.
-///
-/// When `CursorColorScope` is present and [selection] is a [CollapsedSelection]
-/// for [blockId], a solid caret is painted over the same `Text.rich` widget
-/// that renders the text. Caret **height follows the block base style**
-/// (paragraph, H2, H3, …) so it aligns with that line’s metrics, without
-/// jumping for inline styles (bold/code) inside the same block.
-///
-/// Markdown links and wiki links are tappable when the host supplies
-/// [BlockEditorScope.onInlineLinkActivated].
 /// Built spans for an unchanged delta — see `_buildSpans` cache notes.
 final Expando<_CachedSpans> _spanCacheByDelta = Expando<_CachedSpans>();
 
@@ -43,6 +34,16 @@ class _CachedSpans {
   final List<TextSpan> spans;
 }
 
+/// Converts a [TextDelta] into an inline-styled `Text.rich` widget.
+///
+/// When `CursorColorScope` is present and [selection] is a [CollapsedSelection]
+/// for [blockId], a solid caret is painted over the same `Text.rich` widget
+/// that renders the text. Caret **height follows the block base style**
+/// (paragraph, H2, H3, …) so it aligns with that line’s metrics, without
+/// jumping for inline styles (bold/code) inside the same block.
+///
+/// Markdown links and wiki links are tappable when the host supplies
+/// [BlockEditorScope.onInlineLinkActivated].
 class RichTextRenderer extends StatefulWidget {
   /// Creates a [RichTextRenderer] for [delta].
   const RichTextRenderer({
@@ -230,6 +231,10 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     return true;
   }
 
+  TextRange? get _preedit =>
+      widget.composingRange ??
+      CompositionScope.rangeOf(context, widget.blockId);
+
   List<TextSpan> _buildSpans(
     Map<String, String> variables,
     BlockEditorThemeData editorTheme,
@@ -247,9 +252,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     // edits produce a new TextDelta, so entries invalidate naturally and are
     // garbage-collected with their delta.
     final cacheable =
-        selRange == null &&
-        widget.composingRange == null &&
-        _deltaIsCacheSafe(widget.delta);
+        selRange == null && _preedit == null && _deltaIsCacheSafe(widget.delta);
     if (cacheable) {
       final cached = _spanCacheByDelta[widget.delta];
       if (cached != null &&
@@ -310,8 +313,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       final length = op.text.length;
       final opStart = offset;
       final opEnd = offset + length;
-      if (widget.composingRange != null &&
-          _overlaps(opStart, opEnd, widget.composingRange!)) {
+      if (_preedit != null && _overlaps(opStart, opEnd, _preedit!)) {
         spans.addAll(
           _buildSpansWithComposing(
             op,
@@ -495,7 +497,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     MarkdownDocumentThemeData markdownTheme,
     TextStyle baseStyle,
   ) {
-    final range = widget.composingRange!;
+    final range = _preedit!;
     final compStart = range.start.clamp(opStart, opEnd);
     final compEnd = range.end.clamp(opStart, opEnd);
     final result = <TextSpan>[];

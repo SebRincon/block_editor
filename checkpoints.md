@@ -29,3 +29,17 @@ The narrow cases passed at widths 80, 112 and 150 in both modes. Changed and ins
 ### Verification and next checkpoint
 
 The targeted run of narrow_content_test.dart, source_integrity_test.dart and markdown_document_surface_golden_test.dart passed 33 tests. Follow up with the host profile run.
+
+## 2026-12-16 · Input lifecycle and table layout
+
+### Scope
+
+Keep focus and IME pre-edits with the active field, route embedded undo through the document, and open collapsed parents during navigation. Move table controls to a follower overlay with fallback placement at the screen edge. Keep live headings and recycled rows current.
+
+### Measured result
+
+The flush-grid test measures a one-pixel border, identical grid bounds on hover and focus, and reachable controls at the window edge. Widget tests exercise delayed platform composition, table undo and redo, marker dismissal, collapsed heading reveal, rapid navigation and disposal. The host retains responsibility for native input and save checks.
+
+### Verification and next checkpoint
+
+The complete packages/block_editor suite passed 912 tests with the single refreshed golden, and flutter analyze --no-pub reported no issues. Recheck cancellation, source changes and cross-package use before handoff.

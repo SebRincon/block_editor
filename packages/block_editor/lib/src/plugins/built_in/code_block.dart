@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
+import '../../rendering/embedded_document_editing.dart';
 
 import '../../rendering/embedded_text_editing_shortcuts.dart';
 import '../../rendering/source_syntax_highlighter.dart';
@@ -199,6 +200,11 @@ class _CodeBlockWidget extends StatefulWidget {
 class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.node.id,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   StreamSubscription<String>? _focusRequestSub;
   bool _reportedFocus = false;
@@ -242,13 +248,15 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     super.initState();
     _controller = TextEditingController(text: _codeForNode(widget.node));
     _focusNode = FocusNode(
-      onKeyEvent: (_, event) => handleEmbeddedTextEditingShortcut(
-        _controller,
-        event,
-        // Word/line deletes update the controller without TextField.onChanged —
-        // must rebuild the highlight overlay + emit CodeBlockChangedEvent.
-        onTextChanged: _handleChanged,
-      ),
+      onKeyEvent: (_, event) =>
+          _documentEditing.historyKey(event) ??
+          handleEmbeddedTextEditingShortcut(
+            _controller,
+            event,
+            // Word/line deletes update the controller without TextField.onChanged —
+            // must rebuild the highlight overlay + emit CodeBlockChangedEvent.
+            onTextChanged: _handleChanged,
+          ),
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -258,6 +266,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     super.didChangeDependencies();
     final scope = BlockEditorScope.maybeOf(context);
     _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
     final controller = scope?.controller;
     // Rebind when scope controller becomes available (slash insert → focus).
     _focusRequestSub?.cancel();
@@ -274,8 +283,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   void didUpdateWidget(covariant _CodeBlockWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextCode = _codeForNode(widget.node);
-    if (!_focusNode.hasFocus && nextCode != _controller.text) {
-      _controller.text = nextCode;
+    if (nextCode != _codeForNode(oldWidget.node)) {
+      _documentEditing.sync(nextCode);
     }
   }
 
@@ -285,6 +294,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       _embeddedInputFocusChanged?.call(false);
     }
     _focusRequestSub?.cancel();
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
     _controller.dispose();

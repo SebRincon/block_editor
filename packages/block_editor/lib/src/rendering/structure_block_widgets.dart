@@ -60,7 +60,17 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
   final GlobalKey _summaryKey = GlobalKey();
 
   /// Notion-like: start collapsed so nested body does not tax first paint.
-  bool _expanded = false;
+  bool _localExpansion = false;
+
+  void _toggleExpansion() {
+    final controller = BlockEditorScope.maybeOf(context)?.controller;
+    setState(() {
+      final expanded =
+          controller?.toggleExpanded(widget.blockId) ?? _localExpansion;
+      _localExpansion = !expanded;
+      controller?.setToggleExpanded(widget.blockId, !expanded);
+    });
+  }
 
   /// Blocks to render in the body: real children when present, else the
   /// legacy markdown string decoded for display (nodes built programmatically
@@ -181,6 +191,11 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
     // chevron + indent, not a card chrome surface.
     final summaryStyle = markdownTheme.paragraphStyle;
     final nestDepth = _ToggleNestDepth.of(context);
+    final expanded =
+        BlockEditorScope.maybeOf(
+          context,
+        )?.controller?.toggleExpanded(widget.blockId) ??
+        _localExpansion;
 
     return _ToggleNestDepth(
       depth: nestDepth + 1,
@@ -196,13 +211,13 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => _expanded = !_expanded),
+                  onTap: _toggleExpansion,
                   child: SizedBox(
                     width: 22,
                     height: 22,
                     child: Center(
                       child: AnimatedRotation(
-                        turns: _expanded ? 0.25 : 0,
+                        turns: expanded ? 0.25 : 0,
                         duration: const Duration(milliseconds: 120),
                         child: Icon(
                           Icons.arrow_right_rounded,
@@ -221,7 +236,7 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
                 child: readOnly
                     ? GestureDetector(
                         behavior: HitTestBehavior.opaque,
-                        onTap: () => setState(() => _expanded = !_expanded),
+                        onTap: _toggleExpansion,
                         child: Text(
                           widget.delta.plainText.isEmpty
                               ? 'Toggle'
@@ -286,7 +301,7 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
                         ),
                       ),
               ),
-              if (!readOnly && _expanded)
+              if (!readOnly && expanded)
                 BlockEditorIconButton(
                   tooltip: 'Add block inside',
                   icon: Icons.add,
@@ -294,7 +309,7 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
                 ),
             ],
           ),
-          if (_expanded) ...[
+          if (expanded) ...[
             SizedBox(height: markdownTheme.scaleSurfaceDimension(2)),
             // Nested body: indent only — hairline rail like Notion.
             Padding(
@@ -402,6 +417,26 @@ class TocBlockWidget extends StatelessWidget {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final controller = BlockEditorScope.maybeOf(context)?.controller;
+    return StreamBuilder<DocumentChange>(
+      stream: controller?.changes.where(
+        (change) =>
+            change.type != ChangeType.update ||
+            change.operations.any(
+              (operation) =>
+                  isHeadingType(operation.before?.type ?? '') ||
+                  isHeadingType(operation.after?.type ?? ''),
+            ),
+      ),
+      builder: (context, _) =>
+          _contents(controller, editorTheme, markdownTheme),
+    );
+  }
+
+  Widget _contents(
+    BlockController? controller,
+    BlockEditorThemeData editorTheme,
+    MarkdownDocumentThemeData markdownTheme,
+  ) {
     final entries = <({String id, int level, String title})>[];
     if (controller != null) {
       for (final block in controller.document.flatten()) {

@@ -43,3 +43,17 @@ The flush-grid test measures a one-pixel border, identical grid bounds on hover 
 ### Verification and next checkpoint
 
 The complete packages/block_editor suite passed 912 tests with the single refreshed golden, and flutter analyze --no-pub reported no issues. Recheck cancellation, source changes and cross-package use before handoff.
+
+## 2026-12-16 · Final library checks
+
+### Scope
+
+Delay recording IME history until commit, retain literal trailing spaces across reload, preserve one-column tables, update generated contents links on heading changes and move action-menu items within their actual sibling list. The table overlay leaves the grid in normal flow. Document undo handles embedded field edits and the host can observe active pre-edits.
+
+### Measured result
+
+The full package run passed 918 tests. The 35 original editing probes and the 20-fixture, 95-file Markdown audit passed separately. The refreshed plan golden passed at its existing comparison tolerance. No upstream application-specific files or native transport are included.
+
+### Verification and handoff
+
+Ran flutter test --no-pub -r expanded and flutter analyze --no-pub in packages/block_editor. Analyzer clean. Host integration and physical input-method checks belong in the consuming desktop app. The integration guide describes callback spans, composition, replacement and immutable source caching.

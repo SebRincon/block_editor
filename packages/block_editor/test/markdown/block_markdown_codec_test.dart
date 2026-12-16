@@ -374,13 +374,13 @@ $$
 
 ![local](assets/prod/shot.jpeg)
 
-![abs](/Users/me/pic.png)
+![abs](/images/pic.png)
 ''';
       final document = BlockMarkdownCodec.decode(markdown);
       expect(document.blocks, hasLength(3));
       expect(document.blocks[0].attributes['url'], 'https://example.com/a.png');
       expect(document.blocks[1].attributes['url'], 'assets/prod/shot.jpeg');
-      expect(document.blocks[2].attributes['url'], '/Users/me/pic.png');
+      expect(document.blocks[2].attributes['url'], '/images/pic.png');
       expect(
         BlockMarkdownCodec.encode(document),
         contains('![local](assets/prod/shot.jpeg)'),
@@ -388,14 +388,14 @@ $$
     });
 
     test('bare-line markdown link becomes paragraph with inline link', () {
-      const markdown = '[Standalone](https://try.synara.com)';
+      const markdown = '[Standalone](https://example.test)';
       final document = BlockMarkdownCodec.decode(markdown);
       expect(document.blocks, hasLength(1));
       expect(document.blocks.single.type, BlockTypes.paragraph);
       expect(document.blocks.single.type, isNot(BlockTypes.link));
       final ops = document.blocks.single.delta!.ops.whereType<TextOp>();
       expect(
-        ops.any((op) => op.attributes.link == 'https://try.synara.com'),
+        ops.any((op) => op.attributes.link == 'https://example.test'),
         isTrue,
       );
       expect(BlockMarkdownCodec.encode(document), contains('[Standalone]'));

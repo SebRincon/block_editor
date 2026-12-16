@@ -31,7 +31,9 @@ abstract final class BlockMarkdownCodec {
   static const String _sourceLeadingWhitespaceAttribute =
       'sourceLeadingWhitespace';
 
+  static const _sourceToc = 'sourceToc';
   static const Set<String> _sourceAttributeKeys = {
+    _sourceToc,
     sourceStartLineAttribute,
     sourceEndLineAttribute,
     sourceStartOffsetAttribute,
@@ -255,10 +257,7 @@ abstract final class BlockMarkdownCodec {
         index++;
         while (index < lines.length) {
           final next = lines[index];
-          if (next.trim().isEmpty) {
-            index++;
-            break;
-          }
+          if (next.trim().isEmpty) break;
           if (RegExp(r'^\s*[-*+]\s+\[').hasMatch(next) ||
               RegExp(r'^\s*\d+[.)]\s+\[').hasMatch(next)) {
             index++;
@@ -514,6 +513,18 @@ abstract final class BlockMarkdownCodec {
         lines.length,
       );
     }
+    // A generated TOC depends on headings outside its own block. Keep the
+    // original marker/list byte-for-byte until that heading projection moves.
+    for (var i = 0; i < blocks.length; i++) {
+      final block = blocks[i];
+      if (block.type != BlockTypes.toc) continue;
+      blocks[i] = block.copyWith(
+        attributes: {
+          ...block.attributes,
+          _sourceToc: _encodeTocBlock(block, BlockDocument(blocks)),
+        },
+      );
+    }
     return BlockDocument(
       List.unmodifiable(blocks),
       leadingWhitespace:
@@ -540,7 +551,10 @@ abstract final class BlockMarkdownCodec {
     BlockNode? previous;
     int? previousEnd;
     for (final block in document.blocks) {
-      final source = _usesOriginalSource(block);
+      final source =
+          _usesOriginalSource(block) &&
+          (block.type != BlockTypes.toc ||
+              block.attributes[_sourceToc] == _encodeTocBlock(block, document));
       final line = source
           ? block.attributes[sourceMarkdownAttribute] as String
           : _encodeBlock(block, document: document);
@@ -788,10 +802,10 @@ abstract final class BlockMarkdownCodec {
           : line;
 
       if (i == 0) {
-        buffer.write(text.trimRight());
+        buffer.write(isLast ? text : text.trimRight());
       } else {
         buffer.write(previousWasHardBreak ? '\n' : ' ');
-        buffer.write(text.trimLeft().trimRight());
+        buffer.write(isLast ? text.trimLeft() : text.trim());
       }
 
       previousWasHardBreak = currentHasHardBreak;
@@ -1513,12 +1527,18 @@ abstract final class BlockMarkdownCodec {
   static bool _isTableRow(String line) {
     final trimmed = line.trim();
     if (trimmed.isEmpty || !trimmed.contains('|')) return false;
-    return _splitTableRow(trimmed).length >= 2;
+    // Removing the penultimate column still produces a valid table.
+    return _splitTableRow(trimmed).length >= 2 ||
+        (trimmed.length > 1 &&
+            trimmed.startsWith('|') &&
+            trimmed.endsWith('|'));
   }
 
   static bool _isTableSeparator(String line) {
     final cells = _splitTableRow(line);
-    if (cells.length < 2) return false;
+    if (cells.isEmpty || (cells.length == 1 && !_isTableRow(line))) {
+      return false;
+    }
     return cells.every((cell) => _tableSeparatorCellPattern.hasMatch(cell));
   }
 

@@ -13,6 +13,8 @@ Use `BlockMarkdownCodec.encode` for file writes. Offsets and `sourceMarkdown` re
 
 `BlockController.revision` increases on document changes, undo, redo and replacement. `runBatch` groups compound edits into one history step. No-op batches retain redo. Reloading an external file with `replaceDocument(recordUndo: false)` starts a fresh history. Skip replacement when the source is unchanged. `isComposing` lets a host defer competing writes during IME pre-edit. `revealBlock(id)` requests scrolling and `BlockEditorWidget.agentBlockId` is a display-only signal. The host owns authorization and all agent operations.
 
+Use the optional onBlockEncoded callback during encoding for current half-open UTF-16 ranges of root blocks. It excludes file boundaries and inter-block gaps. The codec caches source matches by immutable leaf identity. Nodes with mutable attributes and containers are always checked. Generated contents lists refresh on heading changes. Table controls follow the grid in an overlay, preserving cell placement on hover and focus. Embedded text fields share the document history and expose active pre-edits to the controller.
+
 The slash menu respects `slashCommandAllowlist`, including omission of action entries for restricted hosts. `onPasteText` gives the host first refusal. Image target strings remain available to `ImageBlockConfig.builder`. The editor retains Flutter ListView and mounts editable code and table fields directly. See the [VT-340 verification ledger](../checkpoints.md).
 
 ## Current Architecture

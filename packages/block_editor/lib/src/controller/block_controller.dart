@@ -126,7 +126,7 @@ final class BlockController {
   int _batchDepth = 0;
   _HistoryEntry? _pendingBatch;
   String? _composingBlock;
-  bool _compositionEdited = false;
+  _HistoryEntry? _compositionStart;
 
   /// Whether platform text input has an active pre-edit.
   bool get isComposing => _composingBlock != null;
@@ -134,17 +134,21 @@ final class BlockController {
   /// Starts a single undo unit for an IME pre-edit, independent of delays.
   void beginComposition(String id) {
     if (_composingBlock == id) return;
+    endComposition();
     _breakTypingCoalesce();
     _composingBlock = id;
-    _compositionEdited = false;
+    _compositionStart = _HistoryEntry(_document, _selection);
   }
 
   /// Ends IME grouping on commit, focus loss, or external replacement.
   void endComposition() {
     if (!isComposing) return;
+    final start = _compositionStart!;
     _composingBlock = null;
-    _compositionEdited = false;
+    _compositionStart = null;
     _breakTypingCoalesce();
+    // A cancelled pre-edit must leave the prior redo chain intact.
+    if (start.document != _document) _remember(start);
   }
 
   DateTime? _lastTypingAt;
@@ -273,8 +277,13 @@ final class BlockController {
     // cancelled operation or a batch containing only cursor movements.
     if (_batchDepth > 0 && _pendingBatch == null) return;
     _breakTypingCoalesce();
-    _undoStack.add(_pendingBatch ?? _HistoryEntry(_document, _selection));
+    endComposition();
+    _remember(_pendingBatch ?? _HistoryEntry(_document, _selection));
     _pendingBatch = null;
+  }
+
+  void _remember(_HistoryEntry entry) {
+    _undoStack.add(entry);
     if (_undoStack.length > _maxUndoSteps) _undoStack.removeAt(0);
     _redoStack.clear();
   }
@@ -287,6 +296,7 @@ final class BlockController {
   void runBatch(void Function() body) {
     final isOuter = _batchDepth == 0;
     if (isOuter) {
+      endComposition();
       _breakTypingCoalesce();
       _pendingBatch = _HistoryEntry(_document, _selection);
     }
@@ -706,17 +716,14 @@ final class BlockController {
   }
 
   void _recordTyping(String id, String? field) {
+    if (_composingBlock == id) return;
     final now = DateTime.now();
-    final composing = _composingBlock == id;
     final coalesce =
         _batchDepth == 0 &&
-        (composing
-            ? _compositionEdited
-            : _lastTypingTarget == (id, field) &&
-                  _lastTypingAt != null &&
-                  now.difference(_lastTypingAt!) < typingCoalesceWindow);
+        _lastTypingTarget == (id, field) &&
+        _lastTypingAt != null &&
+        now.difference(_lastTypingAt!) < typingCoalesceWindow;
     if (!coalesce) _pushSnapshot();
-    if (composing) _compositionEdited = true;
     _lastTypingAt = now;
     _lastTypingTarget = (id, field);
   }
@@ -861,18 +868,19 @@ final class BlockController {
   ///
   /// Does nothing when [canUndo] is false.
   void undo() {
+    endComposition();
     if (!canUndo) return;
     _restore(_undoStack, _redoStack);
   }
 
   /// Re-applies the most recently undone mutation and restores selection.
   void redo() {
+    endComposition();
     if (!canRedo) return;
     _restore(_redoStack, _undoStack);
   }
 
   void _restore(List<_HistoryEntry> from, List<_HistoryEntry> to) {
-    endComposition();
     _breakTypingCoalesce();
     to.add(_HistoryEntry(_document, _selection));
     final restored = from.removeLast();

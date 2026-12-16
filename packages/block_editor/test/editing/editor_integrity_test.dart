@@ -138,4 +138,95 @@ void main() {
       );
     },
   );
+
+  test('cancelled composition and empty batch leave the redo chain intact', () {
+    final c = setup('start', pos: 5);
+    final id = c.document.blocks.first.id;
+    EditorEditingOperations(c).pasteText('!');
+    c.undo();
+    c.beginComposition(id);
+    c.updateDelta(id, TextDelta.fromPlainText('startni'));
+    c.updateDelta(id, TextDelta.fromPlainText('start'));
+    c.endComposition();
+    c.runBatch(() => c.runBatch(() {}));
+    expect(c.canUndo, isFalse);
+    c.redo();
+    expect(encode(c), 'start!');
+  });
+
+  test(
+    'reverse boundary deletion keeps protected blocks and ordinary joins undo once',
+    () {
+      for (final first in [
+        '![alt](image.png)',
+        '\x60\x60\x60dart\nx\n\x60\x60\x60',
+        '| A |\n| --- |\n| C |',
+      ]) {
+        final source = '$first\n\nAfter';
+        final c = setup(source);
+        c.collapseSelection(c.document.blocks.last.id, 0);
+        final ops = EditorEditingOperations(c);
+        ops.backspace();
+        ops.backspace();
+        expect(encode(c), source);
+        expect(c.canUndo, isFalse);
+      }
+      final c = setup('hello\n\nworld', pos: 5);
+      EditorEditingOperations(c).delete();
+      expect(encode(c), 'helloworld');
+      c.undo();
+      expect(encode(c), 'hello\n\nworld');
+      expect(caret(c), 5);
+      expect(c.canUndo, isFalse);
+    },
+  );
+
+  test(
+    'shift-selection and type-over respect a grapheme across formatting runs',
+    () {
+      final c = setup('Ae**\u0301**B', pos: 1);
+      final ops = EditorEditingOperations(c);
+      ops.extendSelectionRight();
+      final selection = c.selection as ExpandedSelection;
+      expect(selection.focus.offset, 3);
+      ops.insertCharacter('x');
+      expect(plain(c), 'AxB');
+      c.undo();
+      expect(plain(c), 'Ae\u0301B');
+      expect(c.selection, selection);
+    },
+  );
+
+  test('trailing spaces remain editable after reload', () {
+    final c = setup('body  \r\n', pos: 6);
+    expect(plain(c), 'body  ');
+    EditorEditingOperations(c).insertCharacter('!');
+    expect(encode(c), 'body  !\r\n');
+  });
+
+  test(
+    'nested duplicate has distinct IDs and deleting a final child never resurrects the body',
+    () {
+      const source = '<details>\n<summary>Head</summary>\n\nBody\n</details>';
+      final c = setup(source);
+      final toggle = c.document.blocks.first;
+      c.duplicate(toggle.id);
+      expect(c.document.flatten().map((node) => node.id).toSet().length, 4);
+      c.undo();
+      c.delete(toggle.children.single.id);
+      expect(encode(c), isNot(contains('Body')));
+      c.undo();
+      expect(encode(c), source);
+    },
+  );
+
+  test('existing generated TOC changes only when headings change', () {
+    const source = '<!-- vten:toc -->\r\n- [A](#a)\r\n\r\n# A\r\n';
+    final c = setup(source);
+    expect(encode(c), source);
+    c.updateDelta(c.document.blocks.last.id, TextDelta.fromPlainText('B'));
+    expect(encode(c), '<!-- vten:toc -->\r\n- [B](#b)\r\n\r\n# B\r\n');
+    c.undo();
+    expect(encode(c), source);
+  });
 }

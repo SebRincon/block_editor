@@ -142,7 +142,15 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
   }
 
   void _delete() {
-    widget.controller.delete(widget.blockId);
+    final controller = widget.controller;
+    controller.runBatch(() {
+      controller.delete(widget.blockId);
+      if (controller.document.blocks.isEmpty) {
+        final empty = BlockNode(type: BlockTypes.paragraph);
+        controller.append(empty);
+        controller.collapseSelection(empty.id, 0);
+      }
+    });
     widget.onDismiss();
   }
 
@@ -152,24 +160,24 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
   }
 
   void _moveUp() {
-    final blocks = widget.controller.document.blocks;
+    final blocks = widget.controller.siblingsOf(widget.blockId);
     final index = blocks.indexWhere((b) => b.id == widget.blockId);
     if (index <= 0) {
       widget.onDismiss();
       return;
     }
-    widget.controller.move(widget.blockId, index - 1);
+    widget.controller.moveBefore(widget.blockId, blocks[index - 1].id);
     widget.onDismiss();
   }
 
   void _moveDown() {
-    final blocks = widget.controller.document.blocks;
+    final blocks = widget.controller.siblingsOf(widget.blockId);
     final index = blocks.indexWhere((b) => b.id == widget.blockId);
-    if (index >= blocks.length - 1) {
+    if (index < 0 || index >= blocks.length - 1) {
       widget.onDismiss();
       return;
     }
-    widget.controller.move(widget.blockId, index + 1);
+    widget.controller.moveBefore(blocks[index + 1].id, widget.blockId);
     widget.onDismiss();
   }
 
@@ -221,7 +229,7 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
       mainMenuHeight,
     );
 
-    final blocks = widget.controller.document.blocks;
+    final blocks = widget.controller.siblingsOf(widget.blockId);
     final index = blocks.indexWhere((b) => b.id == widget.blockId);
     final canMoveUp = index > 0;
     final canMoveDown = index < blocks.length - 1;

@@ -15,3 +15,17 @@ Start at b83df2a. Recover the block features from the parked a278393 work, keepi
 ### Verification and next checkpoint
 
 From packages/block_editor run `flutter test --no-pub`, `flutter analyze --no-pub` and `flutter test --no-pub -r expanded tool/markdown_performance_test.dart`. The first integration run passed 872 tests with only the intended golden change outstanding. The separate source-integrity suite then passed 25 tests and the refreshed golden passed. Re-run the complete suite after input, reveal and marker checks.
+
+## 2026-12-16 · Narrow panes and output spans
+
+### Scope
+
+A native host smoke exposed inverted width bounds when a split pane was narrower than its code or callout minimum. Bound preferred content widths by the incoming constraints. Expose onBlockEncoded so a host can track the exact current root ranges during normalization and structural edits.
+
+### Measured result
+
+The narrow cases passed at widths 80, 112 and 150 in both modes. Changed and inserted root slices matched their raw UTF-16 offsets including CRLF. The refreshed plan golden remained unchanged.
+
+### Verification and next checkpoint
+
+The targeted run of narrow_content_test.dart, source_integrity_test.dart and markdown_document_surface_golden_test.dart passed 33 tests. Follow up with the host profile run.

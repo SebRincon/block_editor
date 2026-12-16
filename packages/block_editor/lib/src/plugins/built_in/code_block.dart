@@ -423,12 +423,15 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxW = constraints.maxWidth.isFinite && constraints.maxWidth > 0
-            ? constraints.maxWidth
-            : contentNeed;
-        final width = contentNeed
-            .clamp(math.max(160.0, languageChipWidth + horizontalPad), maxW)
-            .toDouble();
+        // During a split or window restore the available width may be
+        // smaller than even the language chip. The pane always wins.
+        final width = math.min(
+          constraints.maxWidth,
+          math.max(
+            contentNeed,
+            math.max(160.0, languageChipWidth + horizontalPad),
+          ),
+        );
         final showChrome = _hovering || _focusNode.hasFocus || _copiedFlash;
         return MouseRegion(
           onEnter: (_) => setState(() => _hovering = true),

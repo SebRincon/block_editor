@@ -98,12 +98,10 @@ Widget contentWidthBlockSurface({
 }) {
   return LayoutBuilder(
     builder: (context, constraints) {
-      final maxWidth = constraints.maxWidth.isFinite && constraints.maxWidth > 0
-          ? constraints.maxWidth
-          : preferredWidth;
-      final width = preferredWidth
-          .clamp(minWidth, maxWidth.isFinite ? maxWidth : preferredWidth)
-          .toDouble();
+      final width = math.min(
+        math.max(minWidth, preferredWidth),
+        constraints.maxWidth,
+      );
       // Fill the list row (Expanded gives full width) but pin the card to the
       // start edge so shrink-wrapped surfaces left-align with prose.
       return Align(
@@ -3018,7 +3016,7 @@ class _MermaidFlowDiagram implements _MermaidDiagram {
   }
 
   static double _nodeWidth(String label, double maxWidth) {
-    return (label.length * 7.2 + 34).clamp(84.0, maxWidth).toDouble();
+    return math.min(maxWidth, math.max(84.0, label.length * 7.2 + 34));
   }
 }
 

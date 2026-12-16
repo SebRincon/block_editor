@@ -529,7 +529,13 @@ abstract final class BlockMarkdownCodec {
   /// original Markdown slices. This keeps valid source details such as table
   /// separator spacing, ordered-list starting numbers, raw HTML, and blank-line
   /// rhythm intact while still re-encoding blocks that were actually changed.
-  static String encode(BlockDocument document) {
+  ///
+  /// [onBlockEncoded] receives each root block's half-open UTF-16 span
+  /// in this output. Inter-block whitespace belongs to neither neighbour.
+  static String encode(
+    BlockDocument document, {
+    void Function(BlockNode block, int start, int end)? onBlockEncoded,
+  }) {
     final buffer = StringBuffer(document.leadingWhitespace);
     BlockNode? previous;
     int? previousEnd;
@@ -546,11 +552,13 @@ abstract final class BlockMarkdownCodec {
               _defaultGapBefore(previous).replaceAll('\n', document.lineEnding),
         );
       }
+      final start = buffer.length;
       buffer.write(
         source || document.lineEnding == '\n'
             ? line
             : line.replaceAll(_lineBreak, document.lineEnding),
       );
+      onBlockEncoded?.call(block, start, buffer.length);
       previous = block;
       previousEnd = block.attributes[sourceEndOffsetAttribute] as int?;
     }

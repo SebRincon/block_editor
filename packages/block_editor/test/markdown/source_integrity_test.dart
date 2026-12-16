@@ -89,4 +89,32 @@ void main() {
       expect(BlockMarkdownCodec.encode(controller.document), expected);
     },
   );
+
+  test(
+    'encoded spans follow changed and newly inserted roots in CRLF output',
+    () {
+      final doc = BlockMarkdownCodec.decode('\r\n# 👋\r\n \r\nA\r\n');
+      final changed = doc.copyWith(
+        blocks: [
+          doc.blocks[0].copyWith(delta: TextDelta.fromPlainText('New 😀')),
+          doc.blocks[1],
+          BlockNode(
+            type: BlockTypes.code,
+            delta: TextDelta.fromPlainText('code'),
+          ),
+        ],
+      );
+      final spans = <String, (int, int)>{};
+      final result = BlockMarkdownCodec.encode(
+        changed,
+        onBlockEncoded: (block, start, end) => spans[block.id] = (start, end),
+      );
+      expect(spans.keys, changed.blocks.map((node) => node.id));
+      expect(spans.values.map((span) => result.substring(span.$1, span.$2)), [
+        '# New 😀',
+        'A',
+        '\x60\x60\x60\r\ncode\r\n\x60\x60\x60',
+      ]);
+    },
+  );
 }

@@ -1,0 +1,17 @@
+# VT-340 checkpoints
+
+## 2026-12-16 · Document integrity and authoring
+
+### Scope
+
+Start at b83df2a. Recover the block features from the parked a278393 work, keeping the released host callbacks and image renderer. Retain Flutter ListView, omit the experimental sliver, deferred table/code swap, trace tooling and agent transport. Keep the library independent of CodeForge.
+
+### Measured result
+
+- The original editing probe passed 35/35 cases. The 20 fidelity fixtures and 95 Markdown files from the host audit survived two passes exactly. No false positives from inspect.
+- Editing the middle paragraph then encoding took 0.217, 0.639 and 4.115 ms median at 100, 1,000 and 5,000 blocks. The same audit workload previously took 0.819, 5.021 and 21.072 ms. These are local Flutter test timings for encoding alone, five warmups and thirty samples per size. Every result matched a direct source splice.
+- The released plan surface already had a four-pixel difference on this machine. The recovered document typography and chrome changed 239,205 pixels (22.15%). Inspected both renders at 900 × 1,200 before refreshing the single plan image. Code now uses a 14.5 mono size, hides line numbers by default and reveals controls on hover. Tables have quieter borders and bands. Headings, the list and diagram remain visible without overlap.
+
+### Verification and next checkpoint
+
+From packages/block_editor run `flutter test --no-pub`, `flutter analyze --no-pub` and `flutter test --no-pub -r expanded tool/markdown_performance_test.dart`. The first integration run passed 872 tests with only the intended golden change outstanding. The separate source-integrity suite then passed 25 tests and the refreshed golden passed. Re-run the complete suite after input, reveal and marker checks.

@@ -467,6 +467,7 @@ final class DividerBlock extends BlockPlugin {
   SlashCommandConfig slashCommandItem() => SlashCommandConfig(
     label: 'Divider',
     group: 'Basic',
+    description: 'divider, hr, line, ---',
     icon: const Icon(Icons.horizontal_rule),
     onSelected: () {},
   );
@@ -508,6 +509,84 @@ final class TableBlock extends BlockPlugin {
     label: 'Table',
     group: 'Advanced',
     icon: const Icon(Icons.table_chart_outlined),
+    onSelected: () {},
+  );
+
+  @override
+  String slashCommandGroup() => 'Advanced';
+}
+
+/// [BlockPlugin] for [BlockTypes.toggle] (Spec 081).
+final class ToggleBlock extends BlockPlugin {
+  /// Creates a [ToggleBlock].
+  ToggleBlock();
+
+  @override
+  String get blockType => BlockTypes.toggle;
+
+  @override
+  Widget build(
+    BlockNode node,
+    EditorSelection selection,
+    void Function(BlockEvent) onEvent,
+  ) => ToggleBlockWidget(
+    blockId: node.id,
+    delta: node.delta ?? TextDelta.empty(),
+    body: node.attributes['body'] as String? ?? '',
+    selection: selection,
+    children: node.children,
+    onEvent: onEvent,
+  );
+
+  @override
+  Map<String, dynamic> serialize(BlockNode node) => node.toJson();
+
+  @override
+  BlockNode deserialize(Map<String, dynamic> json) => BlockNode.fromJson(json);
+
+  @override
+  SlashCommandConfig slashCommandItem() => SlashCommandConfig(
+    label: 'Toggle list',
+    group: 'Basic',
+    description: 'toggle, fold, details, collapsible',
+    icon: const Icon(Icons.arrow_drop_down_circle_outlined),
+    onSelected: () {},
+  );
+
+  @override
+  String slashCommandGroup() => 'Basic';
+}
+
+/// [BlockPlugin] for [BlockTypes.toc] (Spec 081).
+final class TocBlock extends BlockPlugin {
+  /// Creates a [TocBlock].
+  TocBlock();
+
+  @override
+  String get blockType => BlockTypes.toc;
+
+  @override
+  Widget build(
+    BlockNode node,
+    EditorSelection selection,
+    void Function(BlockEvent) onEvent,
+  ) => TocBlockWidget(
+    blockId: node.id,
+    maxLevel: (node.attributes['maxLevel'] as int?) ?? 6,
+  );
+
+  @override
+  Map<String, dynamic> serialize(BlockNode node) => node.toJson();
+
+  @override
+  BlockNode deserialize(Map<String, dynamic> json) => BlockNode.fromJson(json);
+
+  @override
+  SlashCommandConfig slashCommandItem() => SlashCommandConfig(
+    label: 'Table of contents',
+    group: 'Advanced',
+    description: 'toc, outline, headings',
+    icon: const Icon(Icons.list_alt_outlined),
     onSelected: () {},
   );
 

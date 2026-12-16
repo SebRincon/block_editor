@@ -56,7 +56,6 @@ abstract final class BlockMarkdownCodec {
   static final RegExp _numberedPattern = RegExp(r'^([ \t]*)\d+[.)]\s+(.*)$');
   static final RegExp _dividerPattern = RegExp(r'^\s{0,3}(([-*_])\s*){3,}$');
   static final RegExp _imagePattern = RegExp(r'^!\[([^\]]*)\]\(([^)]*)\)\s*$');
-  static final RegExp _linkPattern = RegExp(r'^\[([^\]]+)\]\(([^)]*)\)\s*$');
   static final RegExp _calloutPattern = RegExp(
     r'^\s*>\s*\[!([A-Za-z][\w-]*)\]([+-])?(?:\s+(.*))?\s*$',
   );
@@ -71,6 +70,22 @@ abstract final class BlockMarkdownCodec {
     r'^\s{0,3}\[[^\]^][^\]]*\]:\s+\S+',
   );
   static final RegExp _blockIdPattern = RegExp(r'^\s{0,3}\^[A-Za-z0-9_-]+\s*$');
+  static final RegExp _detailsOpenPattern = RegExp(
+    r'^\s*<details\b[^>]*>\s*$',
+    caseSensitive: false,
+  );
+  static final RegExp _detailsClosePattern = RegExp(
+    r'^\s*</details>\s*$',
+    caseSensitive: false,
+  );
+  static final RegExp _summaryPattern = RegExp(
+    r'^\s*<summary\b[^>]*>(.*?)</summary>\s*$',
+    caseSensitive: false,
+  );
+  static final RegExp _tocMarkerPattern = RegExp(
+    r'^\s*<!--\s*vten:toc\b[^>]*-->\s*$',
+    caseSensitive: false,
+  );
 
   /// Inspects [markdown] for source-fidelity behavior without mutating it.
   ///
@@ -78,9 +93,7 @@ abstract final class BlockMarkdownCodec {
   /// preservation work. It answers the most important trust question for a
   /// Markdown editor: "will this document come back as the same Markdown?"
   static BlockMarkdownFidelityReport inspect(String markdown) {
-    final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    final normalizedSource = normalized.trimRight();
-    final document = decode(normalized);
+    final document = decode(markdown);
     final encoded = encode(document);
     final normalizedEncoded = encodeNormalized(document);
     final issues = <BlockMarkdownFidelityIssue>[];
@@ -102,16 +115,16 @@ abstract final class BlockMarkdownCodec {
       );
     }
 
-    final roundTripsExactly = encoded == normalizedSource;
+    final roundTripsExactly = encoded == markdown;
     if (!roundTripsExactly) {
       issues.add(
         const BlockMarkdownFidelityIssue(
           kind: BlockMarkdownFidelityIssueKind.normalizedSource,
           severity: BlockMarkdownFidelitySeverity.warning,
-          message: 'Markdown output differs from the normalized input source.',
+          message: 'Markdown output differs from the original input source.',
         ),
       );
-    } else if (normalizedEncoded != normalizedSource) {
+    } else if (normalizedEncoded != markdown) {
       issues.add(
         const BlockMarkdownFidelityIssue(
           kind: BlockMarkdownFidelityIssueKind.sourcePreserved,
@@ -124,11 +137,11 @@ abstract final class BlockMarkdownCodec {
 
     final flattened = document.flatten();
     return BlockMarkdownFidelityReport(
-      originalMarkdown: normalizedSource,
+      originalMarkdown: markdown,
       encodedMarkdown: encoded,
       normalizedMarkdown: normalizedEncoded,
       roundTripsExactly: roundTripsExactly,
-      normalizedRoundTripsExactly: normalizedEncoded == normalizedSource,
+      normalizedRoundTripsExactly: normalizedEncoded == markdown,
       blockCount: flattened.length,
       sourceBackedBlockCount: flattened.where(_hasSourceMetadata).length,
       preservedSourceBlockCount: flattened.where(_usesOriginalSource).length,
@@ -147,12 +160,22 @@ abstract final class BlockMarkdownCodec {
   }
 
   /// Parses [markdown] into a [BlockDocument].
-  static BlockDocument decode(String markdown) {
+  static BlockDocument decode(String markdown) => _decode(markdown, 0, 0);
+
+  static final _lineBreak = RegExp(r'\r\n?|\n');
+
+  // Parse normalized lines, but cut spans from the original string. Nested
+  // slices carry an absolute base so host offsets are always UTF-16 positions
+  // in the same file, including CRLF and supplementary characters.
+  static BlockDocument _decode(String markdown, int offsetBase, int lineBase) {
     final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    if (normalized.trim().isEmpty) return BlockDocument.empty();
 
     final lines = normalized.split('\n');
-    final lineStarts = _lineStartOffsets(normalized);
+    final lineStarts = <int>[
+      0,
+      for (final m in _lineBreak.allMatches(markdown)) m.end,
+    ];
+    final lineEnding = _lineBreak.firstMatch(markdown)?.group(0) ?? '\n';
     final blocks = <BlockNode>[];
     var previousSourceEndOffset = 0;
     var index = 0;
@@ -160,16 +183,19 @@ abstract final class BlockMarkdownCodec {
     void addBlock(BlockNode block, int startLineIndex, int endLineIndex) {
       final blockWithSource = _attachSourceMetadata(
         block,
-        normalized,
+        markdown,
         lines,
         lineStarts,
         startLineIndex,
         endLineIndex,
         previousSourceEndOffset,
+        offsetBase,
+        lineBase,
       );
       blocks.add(blockWithSource);
       previousSourceEndOffset =
-          blockWithSource.attributes[sourceEndOffsetAttribute] as int;
+          (blockWithSource.attributes[sourceEndOffsetAttribute] as int) -
+          offsetBase;
     }
 
     while (index < lines.length) {
@@ -194,11 +220,10 @@ abstract final class BlockMarkdownCodec {
       if (trimmed.startsWith('```')) {
         final start = index;
         final language = trimmed.substring(3).trim();
-        final code = StringBuffer();
+        final code = <String>[];
         index++;
         while (index < lines.length && !lines[index].trim().startsWith('```')) {
-          if (code.isNotEmpty) code.write('\n');
-          code.write(lines[index]);
+          code.add(lines[index]);
           index++;
         }
         if (index < lines.length) index++;
@@ -208,7 +233,7 @@ abstract final class BlockMarkdownCodec {
                 ? BlockTypes.mermaid
                 : BlockTypes.code,
             attributes: {if (language.isNotEmpty) 'language': language},
-            delta: TextDelta.fromPlainText(code.toString()),
+            delta: TextDelta.fromPlainText(code.join('\n')),
           ),
           start,
           index,
@@ -221,6 +246,91 @@ abstract final class BlockMarkdownCodec {
       if (mathBlock != null) {
         addBlock(mathBlock.block, mathStart, mathBlock.nextIndex);
         index = mathBlock.nextIndex;
+        continue;
+      }
+
+      // Spec 081: TOC marker and <details> toggles before generic HTML raw.
+      if (_tocMarkerPattern.hasMatch(line)) {
+        final start = index;
+        index++;
+        while (index < lines.length) {
+          final next = lines[index];
+          if (next.trim().isEmpty) {
+            index++;
+            break;
+          }
+          if (RegExp(r'^\s*[-*+]\s+\[').hasMatch(next) ||
+              RegExp(r'^\s*\d+[.)]\s+\[').hasMatch(next)) {
+            index++;
+            continue;
+          }
+          break;
+        }
+        addBlock(
+          BlockNode(type: BlockTypes.toc, attributes: const {'maxLevel': 6}),
+          start,
+          index,
+        );
+        continue;
+      }
+
+      if (_detailsOpenPattern.hasMatch(line)) {
+        final start = index;
+        index++;
+        var summary = 'Toggle';
+        if (index < lines.length) {
+          final match = _summaryPattern.firstMatch(lines[index]);
+          if (match != null) {
+            final label = match.group(1)?.trim();
+            if (label != null && label.isNotEmpty) summary = label;
+            index++;
+          }
+        }
+        while (index < lines.length && lines[index].trim().isEmpty) {
+          index++;
+        }
+        final bodyStart = index;
+        var depth = 1;
+        var inFence = false;
+        while (index < lines.length) {
+          final current = lines[index];
+          if (current.trimLeft().startsWith('```')) inFence = !inFence;
+          if (!inFence) {
+            if (_detailsOpenPattern.hasMatch(current)) depth++;
+            if (_detailsClosePattern.hasMatch(current) && --depth == 0) break;
+          }
+          index++;
+        }
+        var bodyEnd = index;
+        if (index < lines.length) index++;
+        while (bodyEnd > bodyStart && lines[bodyEnd - 1].trim().isEmpty) {
+          bodyEnd--;
+        }
+        final startOffset = bodyStart < lines.length
+            ? lineStarts[bodyStart]
+            : markdown.length;
+        final bodyMarkdown = bodyEnd <= bodyStart
+            ? ''
+            : markdown.substring(
+                startOffset,
+                _sourceEndOffset(lineStarts, lines, bodyEnd, markdown.length),
+              );
+        addBlock(
+          BlockNode(
+            type: BlockTypes.toggle,
+            attributes: {'body': bodyMarkdown},
+            delta: TextDelta.fromPlainText(summary),
+            children: bodyMarkdown.trim().isEmpty
+                ? const []
+                : _decode(
+                    bodyMarkdown,
+                    offsetBase + startOffset,
+                    lineBase + bodyStart,
+                  ).blocks,
+          ),
+          start,
+          index,
+        );
         continue;
       }
 
@@ -361,13 +471,12 @@ abstract final class BlockMarkdownCodec {
       final image = _imagePattern.firstMatch(trimmed);
       if (image != null) {
         final start = index;
+        final alt = image.group(1) ?? '';
+        final target = image.group(2) ?? '';
         addBlock(
           BlockNode(
             type: BlockTypes.image,
-            attributes: {
-              'alt': image.group(1) ?? '',
-              'url': image.group(2) ?? '',
-            },
+            attributes: {'alt': alt, 'url': target},
           ),
           start,
           start + 1,
@@ -376,25 +485,9 @@ abstract final class BlockMarkdownCodec {
         continue;
       }
 
-      final link = _linkPattern.firstMatch(trimmed);
-      if (link != null) {
-        final start = index;
-        addBlock(
-          BlockNode(
-            type: BlockTypes.link,
-            attributes: {
-              'title': link.group(1) ?? '',
-              'url': link.group(2) ?? '',
-            },
-            delta: TextDelta.fromPlainText(link.group(1) ?? ''),
-          ),
-          start,
-          start + 1,
-        );
-        index++;
-        continue;
-      }
-
+      // Bare-line `[label](url)` stays a normal paragraph with an inline
+      // link — not a structural link *card*. Cards remain available via
+      // slash (`/link`) or explicit host construction.
       final start = index;
       final paragraphLines = <String>[line];
       index++;
@@ -413,8 +506,20 @@ abstract final class BlockMarkdownCodec {
       );
     }
 
+    if (blocks.isEmpty) {
+      // Even a whitespace-only file has a real editable, addressable span.
+      addBlock(
+        BlockNode(type: BlockTypes.paragraph, delta: TextDelta.empty()),
+        0,
+        lines.length,
+      );
+    }
     return BlockDocument(
-      blocks.isEmpty ? BlockDocument.empty().blocks : blocks,
+      List.unmodifiable(blocks),
+      leadingWhitespace:
+          blocks.first.attributes[_sourceLeadingWhitespaceAttribute] as String,
+      trailingWhitespace: markdown.substring(previousSourceEndOffset),
+      lineEnding: lineEnding,
     );
   }
 
@@ -425,10 +530,32 @@ abstract final class BlockMarkdownCodec {
   /// separator spacing, ordered-list starting numbers, raw HTML, and blank-line
   /// rhythm intact while still re-encoding blocks that were actually changed.
   static String encode(BlockDocument document) {
-    if (document.flatten().any(_hasSourceMetadata)) {
-      return _encodeWithSourcePreservation(document);
+    final buffer = StringBuffer(document.leadingWhitespace);
+    BlockNode? previous;
+    int? previousEnd;
+    for (final block in document.blocks) {
+      final source = _usesOriginalSource(block);
+      final line = source
+          ? block.attributes[sourceMarkdownAttribute] as String
+          : _encodeBlock(block, document: document);
+      if (line == null) continue;
+      if (previous != null) {
+        final gap = _sourceGapBeforeBlock(block, previousEnd);
+        buffer.write(
+          gap ??
+              _defaultGapBefore(previous).replaceAll('\n', document.lineEnding),
+        );
+      }
+      buffer.write(
+        source || document.lineEnding == '\n'
+            ? line
+            : line.replaceAll(_lineBreak, document.lineEnding),
+      );
+      previous = block;
+      previousEnd = block.attributes[sourceEndOffsetAttribute] as int?;
     }
-    return encodeNormalized(document);
+    buffer.write(document.trailingWhitespace);
+    return buffer.toString();
   }
 
   /// Serializes [document] into normalized Markdown without source preservation.
@@ -437,11 +564,13 @@ abstract final class BlockMarkdownCodec {
   /// Markdown shape independently from the source-preserving save path.
   static String encodeNormalized(BlockDocument document) {
     final buffer = StringBuffer();
-    final blocks = document.flatten();
+    // Root blocks only: container blocks (toggle) encode their own children,
+    // so walking flatten() here would emit those bodies twice.
+    final blocks = document.blocks;
 
     for (var i = 0; i < blocks.length; i++) {
       final block = blocks[i];
-      final line = _encodeBlock(block);
+      final line = _encodeBlock(block, document: document);
       if (line == null) continue;
       if (buffer.isNotEmpty) buffer.writeln();
       buffer.write(line);
@@ -450,34 +579,7 @@ abstract final class BlockMarkdownCodec {
       }
     }
 
-    return buffer.toString().trimRight();
-  }
-
-  static String _encodeWithSourcePreservation(BlockDocument document) {
-    final buffer = StringBuffer();
-    final blocks = document.flatten();
-    BlockNode? previousBlock;
-    int? previousSourceEndOffset;
-
-    for (final block in blocks) {
-      final line = _usesOriginalSource(block)
-          ? block.attributes[sourceMarkdownAttribute] as String?
-          : _encodeBlock(block);
-      if (line == null) continue;
-
-      if (buffer.isNotEmpty) {
-        final sourceGap = _sourceGapBeforeBlock(block, previousSourceEndOffset);
-        buffer.write(sourceGap ?? _defaultGapBefore(previousBlock));
-      }
-
-      buffer.write(line);
-      previousBlock = block;
-      previousSourceEndOffset = _hasSourceMetadata(block)
-          ? block.attributes[sourceEndOffsetAttribute] as int?
-          : null;
-    }
-
-    return buffer.toString().trimRight();
+    return buffer.toString();
   }
 
   static String _defaultGapBefore(BlockNode? previousBlock) {
@@ -500,14 +602,6 @@ abstract final class BlockMarkdownCodec {
     return sourceGap;
   }
 
-  static List<int> _lineStartOffsets(String source) {
-    final starts = <int>[0];
-    for (var i = 0; i < source.length; i++) {
-      if (source.codeUnitAt(i) == 0x0A) starts.add(i + 1);
-    }
-    return starts;
-  }
-
   static BlockNode _attachSourceMetadata(
     BlockNode block,
     String source,
@@ -516,6 +610,8 @@ abstract final class BlockMarkdownCodec {
     int startLineIndex,
     int endLineIndex,
     int previousSourceEndOffset,
+    int offsetBase,
+    int lineBase,
   ) {
     final startOffset = _sourceStartOffset(
       lineStarts,
@@ -533,21 +629,20 @@ abstract final class BlockMarkdownCodec {
     final safeGapStart = previousSourceEndOffset.clamp(0, safeStart).toInt();
     final attributes = <String, dynamic>{
       ...block.attributes,
-      sourceStartLineAttribute: startLineIndex + 1,
-      sourceEndLineAttribute: endLineIndex,
-      sourceStartOffsetAttribute: safeStart,
-      sourceEndOffsetAttribute: safeEnd,
+      sourceStartLineAttribute: lineBase + startLineIndex + 1,
+      sourceEndLineAttribute: lineBase + endLineIndex,
+      sourceStartOffsetAttribute: offsetBase + safeStart,
+      sourceEndOffsetAttribute: offsetBase + safeEnd,
       sourceMarkdownAttribute: source.substring(safeStart, safeEnd),
       _sourceLeadingWhitespaceAttribute: source.substring(
         safeGapStart,
         safeStart,
       ),
     };
-    final semanticBlock = block.copyWith(attributes: attributes);
-    attributes[sourceFingerprintAttribute] = _semanticFingerprint(
-      semanticBlock,
-    );
-    return block.copyWith(attributes: attributes);
+    attributes[sourceFingerprintAttribute] = _semanticFingerprint(block);
+    final result = block.copyWith(attributes: attributes);
+    if (_cacheable(result)) _sourceMatches[result] = true;
+    return result;
   }
 
   static int _sourceStartOffset(
@@ -568,7 +663,8 @@ abstract final class BlockMarkdownCodec {
   ) {
     if (endLineIndex <= 0) return 0;
     if (endLineIndex >= lines.length) return sourceLength;
-    return (lineStarts[endLineIndex] - 1).clamp(0, sourceLength).toInt();
+    final last = endLineIndex - 1;
+    return lineStarts[last] + lines[last].length;
   }
 
   static bool _hasSourceMetadata(BlockNode block) {
@@ -578,15 +674,29 @@ abstract final class BlockMarkdownCodec {
         block.attributes[sourceEndOffsetAttribute] is int;
   }
 
+  // Expando keys are weak and identity based. A copyWith edit gets a fresh
+  // key. Attribute values may be mutable collections on tables or plugins,
+  // so restrict memoization to immutable leaves with scalar attributes.
+  static final _sourceMatches = Expando<bool>('Markdown source match');
+  static bool _cacheable(BlockNode block) =>
+      block.children.isEmpty &&
+      block.attributes.values.every(
+        (value) =>
+            value == null || value is String || value is bool || value is num,
+      );
+
   static bool _usesOriginalSource(BlockNode block) {
-    return _hasSourceMetadata(block) && !_isSourceChanged(block);
+    final cached = _sourceMatches[block];
+    if (cached != null) return cached;
+    final matches =
+        _hasSourceMetadata(block) &&
+        block.attributes[sourceFingerprintAttribute] ==
+            _semanticFingerprint(block);
+    if (_cacheable(block)) _sourceMatches[block] = matches;
+    return matches;
   }
 
-  static bool _isSourceChanged(BlockNode block) {
-    final original = block.attributes[sourceFingerprintAttribute] as String?;
-    if (original == null) return true;
-    return original != _semanticFingerprint(block);
-  }
+  static bool _isSourceChanged(BlockNode block) => !_usesOriginalSource(block);
 
   static String _semanticFingerprint(BlockNode block) {
     return jsonEncode(_stableJson(_semanticBlockJson(block)));
@@ -652,7 +762,6 @@ abstract final class BlockMarkdownCodec {
         _numberedPattern.hasMatch(line) ||
         _dividerPattern.hasMatch(line) ||
         _imagePattern.hasMatch(trimmed) ||
-        _linkPattern.hasMatch(trimmed) ||
         _isTableRow(line);
   }
 
@@ -666,7 +775,9 @@ abstract final class BlockMarkdownCodec {
       final isLast = i == lines.length - 1;
       final line = lines[i];
       final currentHasHardBreak = !isLast && _hasMarkdownHardLineBreak(line);
-      final text = _stripMarkdownHardLineBreak(line);
+      final text = currentHasHardBreak
+          ? _stripMarkdownHardLineBreak(line)
+          : line;
 
       if (i == 0) {
         buffer.write(text.trimRight());
@@ -682,7 +793,9 @@ abstract final class BlockMarkdownCodec {
   }
 
   static bool _hasMarkdownHardLineBreak(String line) {
-    if (line.endsWith(r'\')) return true;
+    if (line.endsWith(r'\') && !_isEscapedAt(line, line.length - 1)) {
+      return true;
+    }
     return RegExp(r' {2,}$').hasMatch(line);
   }
 
@@ -693,7 +806,7 @@ abstract final class BlockMarkdownCodec {
     return line.trimRight();
   }
 
-  static String? _encodeBlock(BlockNode block) {
+  static String? _encodeBlock(BlockNode block, {BlockDocument? document}) {
     final text = block.delta == null ? '' : _encodeDelta(block.delta!);
     return switch (block.type) {
       // Inner newlines are hard breaks; bare `\n` would decode as a
@@ -721,6 +834,8 @@ abstract final class BlockMarkdownCodec {
       BlockTypes.table => _encodeTableBlock(block),
       BlockTypes.callout => _encodeCalloutBlock(block),
       BlockTypes.divider => '---',
+      BlockTypes.toggle => _encodeToggleBlock(block),
+      BlockTypes.toc => _encodeTocBlock(block, document),
       BlockTypes.image => _encodeImageBlock(block),
       BlockTypes.video => _encodeReferenceBlock('Video', block),
       BlockTypes.youtube => _encodeReferenceBlock('YouTube', block),
@@ -751,9 +866,17 @@ abstract final class BlockMarkdownCodec {
     return buffer.toString();
   }
 
+  static final _literalMarker = RegExp(r'[\\*\x60\[{#]|~(?=~)|=(?==)');
+  static final _escapable = RegExp(r'[!-/:-@\[-\x60{-~]');
+
   static String _encodeTextOp(TextOp op) {
     var text = op.text;
     final attrs = op.attributes;
+    if (attrs == const InlineAttributes()) {
+      // A literal run must decode as text again even if it looks like a
+      // link, emphasis, variable, tag, or code delimiter.
+      return text.replaceAllMapped(_literalMarker, (m) => '\\${m[0]}');
+    }
 
     if (attrs.footnote != null && attrs.footnote!.isNotEmpty) {
       return '[^${attrs.footnote}]';
@@ -800,6 +923,62 @@ abstract final class BlockMarkdownCodec {
     return '\$\$\n$text\n\$\$';
   }
 
+  static String _encodeToggleBlock(BlockNode block) {
+    final summary = (block.delta?.plainText ?? '').trim();
+    final title = summary.isEmpty ? 'Toggle' : summary;
+    // Children are the source of truth; fall back to the legacy body string
+    // for nodes built programmatically without children.
+    final body = block.children.isNotEmpty
+        ? encode(BlockDocument(block.children))
+        : block.attributes['body'] as String? ?? '';
+    final buffer = StringBuffer()
+      ..writeln('<details>')
+      ..writeln('<summary>$title</summary>');
+    if (body.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln(body);
+    }
+    buffer.write('</details>');
+    return buffer.toString();
+  }
+
+  static String _encodeTocBlock(BlockNode block, BlockDocument? document) {
+    final maxLevel = (block.attributes['maxLevel'] as int?) ?? 6;
+    final buffer = StringBuffer('<!-- vten:toc -->');
+    if (document == null) return buffer.toString();
+    for (final candidate in document.flatten()) {
+      final level = switch (candidate.type) {
+        BlockTypes.heading1 => 1,
+        BlockTypes.heading2 => 2,
+        BlockTypes.heading3 => 3,
+        BlockTypes.heading4 => 4,
+        BlockTypes.heading5 => 5,
+        BlockTypes.heading6 => 6,
+        _ => 0,
+      };
+      if (level == 0 || level > maxLevel) continue;
+      final title = candidate.delta?.plainText.trim() ?? '';
+      if (title.isEmpty) continue;
+      final slug = _slugifyHeading(title);
+      buffer
+        ..writeln()
+        ..write('${'  ' * (level - 1)}- [$title](#$slug)');
+    }
+    return buffer.toString();
+  }
+
+  static String _slugifyHeading(String text) {
+    final slug = text
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
+        .replaceAll(RegExp(r'\s+'), '-')
+        .replaceAll(RegExp(r'-+'), '-')
+        .replaceAll(RegExp(r'^-|-$'), '');
+    return slug.isEmpty ? 'section' : slug;
+  }
+
   static String _encodeMermaidBlock(BlockNode block) {
     final text = block.delta?.plainText ?? '';
     return '```mermaid\n$text\n```';
@@ -807,8 +986,11 @@ abstract final class BlockMarkdownCodec {
 
   static String _encodeImageBlock(BlockNode block) {
     final alt = block.attributes['alt'] as String? ?? 'image';
-    final url = block.attributes['url'] as String? ?? '';
-    return '![$alt]($url)';
+    final url = (block.attributes['url'] as String?)?.trim() ?? '';
+    final path = (block.attributes['path'] as String?)?.trim() ?? '';
+    // Prefer original markdown target (`url`) so relative paths round-trip.
+    final target = url.isNotEmpty ? url : path;
+    return '![$alt]($target)';
   }
 
   static String _encodeCalloutBlock(BlockNode block) {
@@ -855,7 +1037,9 @@ abstract final class BlockMarkdownCodec {
         type == BlockTypes.rawMarkdown ||
         type == BlockTypes.divider ||
         type == BlockTypes.table ||
-        type == BlockTypes.quote;
+        type == BlockTypes.quote ||
+        type == BlockTypes.toggle ||
+        type == BlockTypes.toc;
   }
 
   static int _indentLevel(String leadingWhitespace) {
@@ -879,6 +1063,13 @@ abstract final class BlockMarkdownCodec {
     var index = 0;
 
     while (index < input.length) {
+      if (input.codeUnitAt(index) == 0x5C &&
+          index + 1 < input.length &&
+          _escapable.hasMatch(input[index + 1])) {
+        ops.add(TextOp(input[index + 1]));
+        index += 2;
+        continue;
+      }
       final variableEnd = input.startsWith('{{', index)
           ? input.indexOf('}}', index + 2)
           : -1;
@@ -1632,6 +1823,7 @@ abstract final class BlockMarkdownCodec {
   static int _nextInlineMarker(String input, int start) {
     var next = input.length;
     for (final marker in const [
+      '\\',
       '{{',
       '![[',
       '[[',
@@ -1723,8 +1915,7 @@ final class BlockMarkdownFidelityReport {
     required this.issues,
   });
 
-  /// Normalized input Markdown with trailing whitespace trimmed the same way as
-  /// [BlockMarkdownCodec.encode].
+  /// Original input including all whitespace and physical line endings.
   final String originalMarkdown;
 
   /// Markdown produced after decode/encode.

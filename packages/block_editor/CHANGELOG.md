@@ -7,6 +7,12 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## Unreleased — 2026-12-16
+
+- Keep original Markdown line endings, file boundaries and source offsets. Preserve literal text through saves and reuse verified source slices on subsequent edits.
+- Restore selections through undo and redo, group compound operations, respect grapheme boundaries and prevent text joins from swallowing structural blocks.
+- Add editable nested toggles, a navigable table of contents, block and slash actions, keyboard formatting, table reorder grips and hover controls. Hosts can highlight an agent's active block without giving the marker edit authority.
+
 ## Unreleased — 2026-08-24
 
 ### Added

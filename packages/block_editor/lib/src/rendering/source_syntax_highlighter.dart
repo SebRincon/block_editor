@@ -134,6 +134,11 @@ final Mode langMermaid = Mode(
   ],
 );
 
+/// Rebuild-safe memo: hover/selection chrome rebuilds and phase-2 upgrades
+/// must not re-parse an unchanged fence. LRU by insertion order.
+final Map<_SpanCacheKey, TextSpan> _spanCache = <_SpanCacheKey, TextSpan>{};
+const int _spanCacheCap = 48;
+
 TextSpan buildHighlightedSourceSpan(
   String source, {
   required String language,
@@ -141,7 +146,28 @@ TextSpan buildHighlightedSourceSpan(
   required BlockEditorThemeData editorTheme,
   required MarkdownDocumentThemeData markdownTheme,
 }) {
+  // Huge fences: skip full-document re_highlight on first paint — plain mono
+  // is far cheaper and avoids multi-frame stalls when many promote at once.
+  const maxHighlightChars = 12_000;
+  if (source.length > maxHighlightChars) {
+    return TextSpan(text: source, style: baseStyle);
+  }
+
   final normalizedLanguage = _normalizeLanguage(language);
+  // Accent + muted fully determine the derived theme beyond baseStyle.
+  final key = _SpanCacheKey(
+    source,
+    normalizedLanguage,
+    baseStyle,
+    editorTheme.primary,
+    markdownTheme.codeBlockMutedForeground,
+  );
+  final cached = _spanCache.remove(key);
+  if (cached != null) {
+    _spanCache[key] = cached;
+    return cached;
+  }
+
   final theme = _sourceHighlightTheme(
     editorTheme: editorTheme,
     markdownTheme: markdownTheme,
@@ -156,10 +182,47 @@ TextSpan buildHighlightedSourceSpan(
     );
     final renderer = TextSpanRenderer(baseStyle, theme);
     result.render(renderer);
-    return renderer.span ?? TextSpan(text: source, style: baseStyle);
+    final span = renderer.span ?? TextSpan(text: source, style: baseStyle);
+    _spanCache[key] = span;
+    if (_spanCache.length > _spanCacheCap) {
+      _spanCache.remove(_spanCache.keys.first);
+    }
+    return span;
   } catch (_) {
     return TextSpan(text: source, style: baseStyle);
   }
+}
+
+@immutable
+class _SpanCacheKey {
+  const _SpanCacheKey(
+    this.source,
+    this.language,
+    this.baseStyle,
+    this.accent,
+    this.muted,
+  );
+
+  final String source;
+  final String language;
+  final TextStyle baseStyle;
+  final Color accent;
+  final Color muted;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _SpanCacheKey &&
+      other.language == language &&
+      other.accent == accent &&
+      other.muted == muted &&
+      other.baseStyle == baseStyle &&
+      other.source == source;
+
+  // source.length, not source.hashCode — keeps lookups O(1); the full string
+  // compares only on a bucket hit.
+  @override
+  int get hashCode =>
+      Object.hash(source.length, language, accent, muted, baseStyle);
 }
 
 Map<String, TextStyle> _sourceHighlightTheme({

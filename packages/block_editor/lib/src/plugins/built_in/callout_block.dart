@@ -1,6 +1,9 @@
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
 
 import '../../rendering/editor_span_builder.dart';
@@ -278,6 +281,50 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
     return title;
   }
 
+  /// Whether the editor caret is currently inside this callout's body.
+  ///
+  /// False while the title has focus: the title is a real text field with its
+  /// own cursor, so honouring the block selection at the same time painted a
+  /// second caret in the body and the block appeared to have two cursors.
+  bool get _holdsCaret {
+    if (_titleFocusNode.hasFocus) return false;
+    final selection = widget.selection;
+    return selection is CollapsedSelection &&
+        selection.point.blockId == widget.node.id;
+  }
+
+  /// Selection the body renders with; suppressed while the title has focus so
+  /// only one caret is ever visible in a callout.
+  EditorSelection get _bodySelection =>
+      _titleFocusNode.hasFocus ? EditorSelection.none : widget.selection;
+
+  /// Moves the caret from the title down into the body.
+  void _moveFromTitleToBody() {
+    _titleFocusNode.unfocus();
+    widget.onEvent(TapEvent(blockId: widget.node.id, offset: 0));
+  }
+
+  KeyEventResult _handleTitleKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final selection = _titleController.selection;
+    final atEnd =
+        selection.isCollapsed &&
+        selection.baseOffset >= _titleController.text.length;
+    // Down (or Right from the very end) continues into the body, the way a
+    // caret moves between two lines of ordinary text.
+    if (key == LogicalKeyboardKey.arrowDown ||
+        (key == LogicalKeyboardKey.arrowRight && atEnd)) {
+      _moveFromTitleToBody();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter) {
+      _moveFromTitleToBody();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     final config = BlockEditorScope.maybeOf(context)?.calloutConfig;
@@ -292,73 +339,103 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
         BorderRadius.all(Radius.circular(editorTheme.radiusMd));
     final delta = widget.node.delta ?? TextDelta.empty();
 
-    return Container(
-      padding: markdownTheme.scaleSurfaceInsets(
-        const EdgeInsets.fromLTRB(12, 11, 13, 12),
-      ),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: borderRadius,
-        border: Border.all(color: tone.border.withValues(alpha: 0.24)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildIconButton(
-            context,
-            config: config,
-            readOnly: readOnly,
-            tone: tone,
-            icon: icon,
-          ),
-          SizedBox(width: markdownTheme.scaleSurfaceDimension(10)),
-          Expanded(
-            child: MouseRegion(
-              cursor: SystemMouseCursors.text,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  readOnly
-                      ? Text(
-                          _titleController.text,
-                          style: markdownTheme.calloutTitleStyle,
-                        )
-                      : Material(
-                          color: Colors.transparent,
-                          child: TextField(
-                            controller: _titleController,
-                            focusNode: _titleFocusNode,
-                            maxLines: 1,
+    final titleWidth = measureLongestLineWidth(
+      _titleController.text.isEmpty ? 'Title' : _titleController.text,
+      markdownTheme.calloutTitleStyle,
+    );
+    final bodyWidth = delta.plainText.isEmpty
+        ? 0.0
+        : measureLongestLineWidth(
+            delta.plainText,
+            markdownTheme.calloutTextStyle,
+          );
+    final chrome =
+        markdownTheme.scaleSurfaceDimension(12 + 13 + 10) + 36; // pad + icon
+    final preferred = (math.max(titleWidth, bodyWidth) + chrome).clamp(
+      160.0,
+      2000.0,
+    );
+
+    return contentWidthBlockSurface(
+      preferredWidth: preferred,
+      minWidth: 160,
+      child: Container(
+        padding: markdownTheme.scaleSurfaceInsets(
+          const EdgeInsets.fromLTRB(12, 11, 13, 12),
+        ),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: borderRadius,
+          border: Border.all(color: tone.border.withValues(alpha: 0.24)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildIconButton(
+              context,
+              config: config,
+              readOnly: readOnly,
+              tone: tone,
+              icon: icon,
+            ),
+            SizedBox(width: markdownTheme.scaleSurfaceDimension(10)),
+            Expanded(
+              child: MouseRegion(
+                cursor: SystemMouseCursors.text,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    readOnly
+                        ? Text(
+                            _titleController.text,
                             style: markdownTheme.calloutTitleStyle,
-                            cursorColor: editorTheme.cursor,
-                            decoration: _calloutTitleDecoration(),
-                            onChanged: _handleTitleChanged,
+                          )
+                        : Material(
+                            color: Colors.transparent,
+                            child: Focus(
+                              onKeyEvent: (_, event) => _handleTitleKey(event),
+                              child: TextField(
+                                controller: _titleController,
+                                focusNode: _titleFocusNode,
+                                maxLines: 1,
+                                style: markdownTheme.calloutTitleStyle,
+                                cursorColor: editorTheme.cursor,
+                                decoration: _calloutTitleDecoration(),
+                                onChanged: _handleTitleChanged,
+                              ),
+                            ),
                           ),
+                    // The body must also render while it holds the caret:
+                    // gating purely on non-empty text meant a new (empty)
+                    // callout had no text widget at all, so the caret had
+                    // nothing to paint into and the block looked dead.
+                    // Title-only callouts stay compact because the body still
+                    // collapses once the caret leaves.
+                    if (delta.plainText.isNotEmpty || _holdsCaret) ...[
+                      SizedBox(height: markdownTheme.scaleSurfaceDimension(4)),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (details) => _handleBodyTapDown(
+                          details,
+                          delta,
+                          markdownTheme.calloutTextStyle,
                         ),
-                  if (delta.plainText.isNotEmpty) ...[
-                    SizedBox(height: markdownTheme.scaleSurfaceDimension(4)),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapDown: (details) => _handleBodyTapDown(
-                        details,
-                        delta,
-                        markdownTheme.calloutTextStyle,
+                        child: RichTextRenderer(
+                          key: _bodyTextKey,
+                          delta: delta,
+                          blockId: widget.node.id,
+                          selection: _bodySelection,
+                          baseStyle: markdownTheme.calloutTextStyle,
+                        ),
                       ),
-                      child: RichTextRenderer(
-                        key: _bodyTextKey,
-                        delta: delta,
-                        blockId: widget.node.id,
-                        selection: widget.selection,
-                        baseStyle: markdownTheme.calloutTextStyle,
-                      ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -385,36 +462,49 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
       ),
     );
     if (readOnly) return iconBox;
-    return PopupMenuButton<String>(
-      tooltip: 'Callout style',
-      padding: EdgeInsets.zero,
-      position: PopupMenuPosition.under,
-      initialValue: _variant,
-      onSelected: _handleVariantChanged,
-      itemBuilder: (context) => [
+    final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+    return BlockEditorTooltip(
+      message: 'Callout style',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _pickVariant(context, config, markdownTheme),
+          child: iconBox,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickVariant(
+    BuildContext context,
+    CalloutBlockConfig? config,
+    MarkdownDocumentThemeData markdownTheme,
+  ) async {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final anchor = box.localToGlobal(Offset(0, box.size.height + 4));
+    final selected = await showBlockEditorDropdown<String>(
+      context: context,
+      globalPosition: anchor,
+      options: [
         for (final variant in _variants)
-          PopupMenuItem<String>(
+          BlockEditorMenuOption<String>(
             value: variant,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconTheme(
-                  data: IconThemeData(
-                    size: 16,
-                    color: MarkdownDocumentThemeData.fromContext(
-                      context,
-                    ).calloutTone(variant).accent,
-                  ),
-                  child: _resolveIconForVariant(variant, config),
-                ),
-                const SizedBox(width: 8),
-                Text(_defaultTitle(variant)),
-              ],
+            label: _defaultTitle(variant),
+            selected: variant == _variant,
+            leading: IconTheme(
+              data: IconThemeData(
+                size: 16,
+                color: markdownTheme.calloutTone(variant).accent,
+              ),
+              child: _resolveIconForVariant(variant, config),
             ),
           ),
       ],
-      child: iconBox,
     );
+    if (selected == null || !mounted) return;
+    _handleVariantChanged(selected);
   }
 
   String _defaultTitle(String variant) {

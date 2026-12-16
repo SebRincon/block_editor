@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,9 +34,7 @@ void main() {
       late BlockEditorThemeData editorTheme;
       await tester.pumpWidget(
         shadcn.ShadcnApp(
-          theme: const shadcn.ThemeData(
-            typography: shadcn.Typography.geist(),
-          ),
+          theme: const shadcn.ThemeData(typography: shadcn.Typography.geist()),
           home: Builder(
             builder: (context) {
               editorTheme = BlockEditorThemeData.fromContext(context);
@@ -101,73 +100,76 @@ void main() {
       // Exercise the pure resolver with host style instead.
       final metrics = resolveCodeFenceMetrics(
         editorTheme: editor,
-        markdownTheme: MarkdownDocumentThemeData(
+        markdownTheme: const MarkdownDocumentThemeData(
           maxContentWidth: 800,
           pagePadding: EdgeInsets.zero,
           blockSpacingScale: 1,
           surfacePaddingScale: 1,
-          paragraphStyle: const TextStyle(fontSize: 16),
-          heading1Style: const TextStyle(fontSize: 32),
-          heading2Style: const TextStyle(fontSize: 26),
-          heading3Style: const TextStyle(fontSize: 22),
-          heading4Style: const TextStyle(fontSize: 18),
-          heading5Style: const TextStyle(fontSize: 16),
-          heading6Style: const TextStyle(fontSize: 14),
-          listMarkerStyle: const TextStyle(fontSize: 16),
+          paragraphStyle: TextStyle(fontSize: 16),
+          heading1Style: TextStyle(fontSize: 32),
+          heading2Style: TextStyle(fontSize: 26),
+          heading3Style: TextStyle(fontSize: 22),
+          heading4Style: TextStyle(fontSize: 18),
+          heading5Style: TextStyle(fontSize: 16),
+          heading6Style: TextStyle(fontSize: 14),
+          listMarkerStyle: TextStyle(fontSize: 16),
           listIndentWidth: 28,
           listMarkerWidth: 28,
           bulletListMarkerVerticalOffset: 0,
           numberedListMarkerVerticalOffset: 0,
           todoMarkerVerticalOffset: 0,
-          quoteStyle: const TextStyle(fontSize: 16),
-          quoteBorder: const Color(0xFF333333),
-          inlineCodeStyle: const TextStyle(fontFamily: 'GeistMono'),
-          inlineCodeBackground: const Color(0xFF111111),
-          inlineCodeForeground: const Color(0xFFFFFFFF),
-          linkColor: const Color(0xFF3B82F6),
-          wikiLinkColor: const Color(0xFF3B82F6),
-          wikiLinkBackground: const Color(0x223B82F6),
-          embedBackground: const Color(0x223B82F6),
-          highlightBackground: const Color(0x22F59E0B),
-          highlightForeground: const Color(0xFFFFFFFF),
-          footnoteColor: const Color(0xFF888888),
-          footnoteBackground: const Color(0xFF111111),
-          tableBorder: const Color(0xFF333333),
-          tableHeaderBackground: const Color(0xFF111111),
-          tableCellStyle: const TextStyle(fontSize: 14),
-          tableHeaderStyle: const TextStyle(fontSize: 13),
-          tableActiveCellBackground: const Color(0xFF111111),
-          codeBlockBackground: const Color(0xFF111111),
-          codeBlockBorder: const Color(0xFF333333),
-          codeBlockForeground: const Color(0xFFFFFFFF),
-          codeBlockMutedForeground: const Color(0xFF888888),
-          calloutTextStyle: const TextStyle(fontSize: 15),
-          calloutTitleStyle: const TextStyle(fontSize: 14),
-          infoCallout: const MarkdownCalloutTone(
+          quoteStyle: TextStyle(fontSize: 16),
+          quoteBorder: Color(0xFF333333),
+          inlineCodeStyle: TextStyle(fontFamily: 'GeistMono'),
+          inlineCodeBackground: Color(0xFF111111),
+          inlineCodeForeground: Color(0xFFFFFFFF),
+          linkColor: Color(0xFF3B82F6),
+          wikiLinkColor: Color(0xFF3B82F6),
+          wikiLinkBackground: Color(0x223B82F6),
+          embedBackground: Color(0x223B82F6),
+          highlightBackground: Color(0x22F59E0B),
+          highlightForeground: Color(0xFFFFFFFF),
+          footnoteColor: Color(0xFF888888),
+          footnoteBackground: Color(0xFF111111),
+          tableBorder: Color(0xFF333333),
+          tableHeaderBackground: Color(0xFF111111),
+          tableCellStyle: TextStyle(fontSize: 14),
+          tableHeaderStyle: TextStyle(fontSize: 13),
+          tableActiveCellBackground: Color(0xFF111111),
+          tableHoverCellBackground: Color(0xFF151515),
+          tableBandBackground: Color(0xFF121212),
+          tableFocusRing: Color(0x883B82F6),
+          codeBlockBackground: Color(0xFF111111),
+          codeBlockBorder: Color(0xFF333333),
+          codeBlockForeground: Color(0xFFFFFFFF),
+          codeBlockMutedForeground: Color(0xFF888888),
+          calloutTextStyle: TextStyle(fontSize: 15),
+          calloutTitleStyle: TextStyle(fontSize: 14),
+          infoCallout: MarkdownCalloutTone(
             accent: Color(0xFF3B82F6),
             background: Color(0xFF111111),
             border: Color(0xFF3B82F6),
             iconBackground: Color(0x223B82F6),
           ),
-          warningCallout: const MarkdownCalloutTone(
+          warningCallout: MarkdownCalloutTone(
             accent: Color(0xFFF59E0B),
             background: Color(0xFF111111),
             border: Color(0xFFF59E0B),
             iconBackground: Color(0x22F59E0B),
           ),
-          errorCallout: const MarkdownCalloutTone(
+          errorCallout: MarkdownCalloutTone(
             accent: Color(0xFFEF4444),
             background: Color(0xFF111111),
             border: Color(0xFFEF4444),
             iconBackground: Color(0x22EF4444),
           ),
-          successCallout: const MarkdownCalloutTone(
+          successCallout: MarkdownCalloutTone(
             accent: Color(0xFF16A34A),
             background: Color(0xFF111111),
             border: Color(0xFF16A34A),
             iconBackground: Color(0x2216A34A),
           ),
-          neutralCallout: const MarkdownCalloutTone(
+          neutralCallout: MarkdownCalloutTone(
             accent: Color(0xFF888888),
             background: Color(0xFF111111),
             border: Color(0xFF888888),
@@ -176,8 +178,9 @@ void main() {
         ),
       );
       expect(metrics.baseStyle.fontFamily, 'monospace');
-      // Body paragraph size (16), not denser mono source size (13).
-      expect(metrics.baseStyle.fontSize, 16);
+      // Document Mono Ladder (14.5), not body 16 and not IDE source 13.
+      expect(metrics.baseStyle.fontSize, 14.5);
+      expect(metrics.baseStyle.height, 1.50);
       expect(metrics.lineNumberStyle.height, metrics.baseStyle.height);
       expect(metrics.lineNumberStyle.fontSize, metrics.baseStyle.fontSize);
       expect(metrics.baseStyle.fontFamily, isNot('Cascadia Mono'));
@@ -189,7 +192,7 @@ void main() {
       );
     });
 
-    test('host mono size is ignored in favor of body paragraph size', () {
+    test('host mono size is ignored in favor of Document Mono Ladder', () {
       const editor = BlockEditorThemeData(
         background: Color(0xFF000000),
         foreground: Color(0xFFFFFFFF),
@@ -229,73 +232,76 @@ void main() {
       );
       final metrics = resolveCodeFenceMetrics(
         editorTheme: editor,
-        markdownTheme: MarkdownDocumentThemeData(
+        markdownTheme: const MarkdownDocumentThemeData(
           maxContentWidth: 800,
           pagePadding: EdgeInsets.zero,
           blockSpacingScale: 1,
           surfacePaddingScale: 1,
-          paragraphStyle: const TextStyle(fontSize: 16, height: 1.58),
-          heading1Style: const TextStyle(fontSize: 32),
-          heading2Style: const TextStyle(fontSize: 26),
-          heading3Style: const TextStyle(fontSize: 22),
-          heading4Style: const TextStyle(fontSize: 18),
-          heading5Style: const TextStyle(fontSize: 16),
-          heading6Style: const TextStyle(fontSize: 14),
-          listMarkerStyle: const TextStyle(fontSize: 16),
+          paragraphStyle: TextStyle(fontSize: 16, height: 1.58),
+          heading1Style: TextStyle(fontSize: 32),
+          heading2Style: TextStyle(fontSize: 26),
+          heading3Style: TextStyle(fontSize: 22),
+          heading4Style: TextStyle(fontSize: 18),
+          heading5Style: TextStyle(fontSize: 16),
+          heading6Style: TextStyle(fontSize: 14),
+          listMarkerStyle: TextStyle(fontSize: 16),
           listIndentWidth: 28,
           listMarkerWidth: 28,
           bulletListMarkerVerticalOffset: 0,
           numberedListMarkerVerticalOffset: 0,
           todoMarkerVerticalOffset: 0,
-          quoteStyle: const TextStyle(fontSize: 16),
-          quoteBorder: const Color(0xFF333333),
-          inlineCodeStyle: const TextStyle(fontFamily: 'GeistMono'),
-          inlineCodeBackground: const Color(0xFF111111),
-          inlineCodeForeground: const Color(0xFFFFFFFF),
-          linkColor: const Color(0xFF3B82F6),
-          wikiLinkColor: const Color(0xFF3B82F6),
-          wikiLinkBackground: const Color(0x223B82F6),
-          embedBackground: const Color(0x223B82F6),
-          highlightBackground: const Color(0x22F59E0B),
-          highlightForeground: const Color(0xFFFFFFFF),
-          footnoteColor: const Color(0xFF888888),
-          footnoteBackground: const Color(0xFF111111),
-          tableBorder: const Color(0xFF333333),
-          tableHeaderBackground: const Color(0xFF111111),
-          tableCellStyle: const TextStyle(fontSize: 14),
-          tableHeaderStyle: const TextStyle(fontSize: 13),
-          tableActiveCellBackground: const Color(0xFF111111),
-          codeBlockBackground: const Color(0xFF111111),
-          codeBlockBorder: const Color(0xFF333333),
-          codeBlockForeground: const Color(0xFFFFFFFF),
-          codeBlockMutedForeground: const Color(0xFF888888),
-          calloutTextStyle: const TextStyle(fontSize: 15),
-          calloutTitleStyle: const TextStyle(fontSize: 14),
-          infoCallout: const MarkdownCalloutTone(
+          quoteStyle: TextStyle(fontSize: 16),
+          quoteBorder: Color(0xFF333333),
+          inlineCodeStyle: TextStyle(fontFamily: 'GeistMono'),
+          inlineCodeBackground: Color(0xFF111111),
+          inlineCodeForeground: Color(0xFFFFFFFF),
+          linkColor: Color(0xFF3B82F6),
+          wikiLinkColor: Color(0xFF3B82F6),
+          wikiLinkBackground: Color(0x223B82F6),
+          embedBackground: Color(0x223B82F6),
+          highlightBackground: Color(0x22F59E0B),
+          highlightForeground: Color(0xFFFFFFFF),
+          footnoteColor: Color(0xFF888888),
+          footnoteBackground: Color(0xFF111111),
+          tableBorder: Color(0xFF333333),
+          tableHeaderBackground: Color(0xFF111111),
+          tableCellStyle: TextStyle(fontSize: 14),
+          tableHeaderStyle: TextStyle(fontSize: 13),
+          tableActiveCellBackground: Color(0xFF111111),
+          tableHoverCellBackground: Color(0xFF151515),
+          tableBandBackground: Color(0xFF121212),
+          tableFocusRing: Color(0x883B82F6),
+          codeBlockBackground: Color(0xFF111111),
+          codeBlockBorder: Color(0xFF333333),
+          codeBlockForeground: Color(0xFFFFFFFF),
+          codeBlockMutedForeground: Color(0xFF888888),
+          calloutTextStyle: TextStyle(fontSize: 15),
+          calloutTitleStyle: TextStyle(fontSize: 14),
+          infoCallout: MarkdownCalloutTone(
             accent: Color(0xFF3B82F6),
             background: Color(0xFF111111),
             border: Color(0xFF3B82F6),
             iconBackground: Color(0x223B82F6),
           ),
-          warningCallout: const MarkdownCalloutTone(
+          warningCallout: MarkdownCalloutTone(
             accent: Color(0xFFF59E0B),
             background: Color(0xFF111111),
             border: Color(0xFFF59E0B),
             iconBackground: Color(0x22F59E0B),
           ),
-          errorCallout: const MarkdownCalloutTone(
+          errorCallout: MarkdownCalloutTone(
             accent: Color(0xFFEF4444),
             background: Color(0xFF111111),
             border: Color(0xFFEF4444),
             iconBackground: Color(0x22EF4444),
           ),
-          successCallout: const MarkdownCalloutTone(
+          successCallout: MarkdownCalloutTone(
             accent: Color(0xFF16A34A),
             background: Color(0xFF111111),
             border: Color(0xFF16A34A),
             iconBackground: Color(0x2216A34A),
           ),
-          neutralCallout: const MarkdownCalloutTone(
+          neutralCallout: MarkdownCalloutTone(
             accent: Color(0xFF888888),
             background: Color(0xFF111111),
             border: Color(0xFF888888),
@@ -309,8 +315,8 @@ void main() {
         ),
       );
       expect(metrics.baseStyle.fontFamily, 'GeistMono');
-      expect(metrics.baseStyle.fontSize, 16);
-      expect(metrics.baseStyle.height, 1.58);
+      expect(metrics.baseStyle.fontSize, 14.5);
+      expect(metrics.baseStyle.height, 1.50);
     });
   });
 
@@ -565,6 +571,7 @@ void main() {
       await tester.pumpWidget(
         wrap(
           BlockEditorScope(
+            codeConfig: const CodeBlockConfig(showLineNumbers: true),
             child: Builder(
               builder: (context) {
                 return CodeBlock().build(
@@ -605,9 +612,7 @@ void main() {
       expect(find.text('2'), findsNothing);
     });
 
-    testWidgets('emits code_language_change_requested on language label tap', (
-      tester,
-    ) async {
+    testWidgets('language chip opens menu and sets language', (tester) async {
       BlockEvent? received;
       await tester.pumpWidget(
         wrap(
@@ -624,11 +629,23 @@ void main() {
           ),
         ),
       );
+      // Chrome is hover-revealed.
+      await tester.sendEventToBinding(
+        const PointerHoverEvent(
+          position: Offset(40, 20),
+          kind: PointerDeviceKind.mouse,
+        ),
+      );
+      await tester.pump();
       await tester.tap(find.text('dart'));
+      await tester.pumpAndSettle();
+      expect(find.text('python'), findsOneWidget);
+      await tester.tap(find.text('python').last);
+      await tester.pumpAndSettle();
       expect(received, isA<CustomBlockEvent>());
       final event = received as CustomBlockEvent;
-      expect(event.eventType, 'code_language_change_requested');
-      expect(event.payload, 'dart');
+      expect(event.eventType, 'code_language_set');
+      expect(event.payload, 'python');
     });
 
     testWidgets('renders without error on empty code', (tester) async {
@@ -701,7 +718,10 @@ void main() {
           matching: find.byType(TextSelectionTheme),
         ),
       );
-      expect(theme.data.selectionColor, hostSelection);
+      expect(
+        theme.data.selectionColor,
+        blockEditorSelectionFill(hostSelection),
+      );
       expect(theme.data.cursorColor, hostCursor);
     });
 

@@ -51,7 +51,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(Draggable<int>), findsNothing);
+      expect(find.byType(Draggable<String>), findsNothing);
       expect(find.text('block content'), findsOneWidget);
     });
 
@@ -72,7 +72,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(Draggable<int>), findsNothing);
+      expect(find.byType(Draggable<String>), findsNothing);
       expect(find.text('block content'), findsOneWidget);
     });
 
@@ -93,7 +93,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(Draggable<int>), findsOneWidget);
+      expect(find.byType(Draggable<String>), findsOneWidget);
     });
 
     testWidgets('renders Draggable when not readOnly', (tester) async {
@@ -108,7 +108,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(Draggable<int>), findsOneWidget);
+      expect(find.byType(Draggable<String>), findsOneWidget);
     });
 
     testWidgets('plus control is hidden by default', (tester) async {
@@ -218,7 +218,7 @@ void main() {
       expect(find.text('block content'), findsOneWidget);
     });
 
-    testWidgets('emits BlockReorderedEvent on drop', (tester) async {
+    testWidgets('emits BlockMovedBeforeEvent on drop', (tester) async {
       BlockEvent? received;
       await tester.pumpWidget(
         wrap(
@@ -226,8 +226,8 @@ void main() {
             height: 400,
             child: Column(
               children: [
-                const Draggable<int>(
-                  data: 0,
+                const Draggable<String>(
+                  data: 'b1',
                   feedback: SizedBox(width: 100, height: 40),
                   child: SizedBox(
                     width: 400,
@@ -260,8 +260,11 @@ void main() {
       await tester.pump();
       await gesture.up();
       await tester.pump();
-      expect(received, isA<BlockReorderedEvent>());
-      expect((received as BlockReorderedEvent).blockId, 'b1');
+      // Ids on both ends: works at any depth, unlike root indices.
+      expect(received, isA<BlockMovedBeforeEvent>());
+      final moved = received! as BlockMovedBeforeEvent;
+      expect(moved.blockId, 'b1');
+      expect(moved.targetBlockId, 'b2');
     });
   });
 

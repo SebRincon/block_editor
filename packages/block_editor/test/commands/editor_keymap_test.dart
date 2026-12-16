@@ -210,4 +210,84 @@ void main() {
       );
     });
   });
+
+  group('VS Code block-motion bindings', () {
+    const keymap = EditorKeymap.standard;
+
+    String? resolve(
+      LogicalKeyboardKey key, {
+      bool cmd = false,
+      bool alt = false,
+      bool shift = false,
+    }) => keymap.resolve(
+      key,
+      EditorModifierKeys(cmd: cmd, meta: cmd, alt: alt, shift: shift),
+    );
+
+    test('alt+arrow moves blocks; alt+shift+arrow duplicates', () {
+      expect(
+        resolve(LogicalKeyboardKey.arrowUp, alt: true),
+        EditorCommandIds.moveBlockUp,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.arrowDown, alt: true),
+        EditorCommandIds.moveBlockDown,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.arrowUp, alt: true, shift: true),
+        EditorCommandIds.duplicateBlock,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.arrowDown, alt: true, shift: true),
+        EditorCommandIds.duplicateBlock,
+      );
+    });
+
+    test('cmd+shift+k deletes, cmd+enter inserts, cmd+l selects', () {
+      expect(
+        resolve(LogicalKeyboardKey.keyK, cmd: true, shift: true),
+        EditorCommandIds.deleteBlock,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.enter, cmd: true),
+        EditorCommandIds.insertBlockBelow,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.enter, cmd: true, shift: true),
+        EditorCommandIds.insertBlockAbove,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.keyL, cmd: true),
+        EditorCommandIds.selectBlock,
+      );
+    });
+
+    test('bare and cmd arrows keep their caret-navigation meaning', () {
+      expect(resolve(LogicalKeyboardKey.arrowUp), EditorCommandIds.moveLineUp);
+      expect(
+        resolve(LogicalKeyboardKey.arrowUp, cmd: true),
+        EditorCommandIds.moveToDocumentStart,
+      );
+      expect(
+        resolve(LogicalKeyboardKey.arrowDown, cmd: true),
+        EditorCommandIds.moveToDocumentEnd,
+      );
+    });
+
+    test('every bound command id is implemented somewhere', () {
+      // Commands needing widget context (visual-line geometry, the link
+      // prompt) are registered by BlockEditorWidget ahead of the standard
+      // set; everything else must exist in the standard registry.
+      const widgetProvided = {EditorCommandIds.formatLink};
+      const registry = EditorCommandRegistry.standardRegistry;
+      for (final binding in keymap.bindings) {
+        if (widgetProvided.contains(binding.commandId)) continue;
+        expect(
+          registry.commandFor(binding.commandId),
+          isNotNull,
+          reason: 'missing command for ${binding.commandId}',
+        );
+      }
+    });
+  });
 }

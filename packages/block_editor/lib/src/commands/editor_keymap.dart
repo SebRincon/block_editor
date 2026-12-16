@@ -53,8 +53,52 @@ final class EditorKeymap {
         commandId: EditorCommandIds.formatUnderline,
       ),
       EditorKeyBinding(
+        key: LogicalKeyboardKey.keyK,
+        cmd: true,
+        commandId: EditorCommandIds.formatLink,
+      ),
+      EditorKeyBinding(
         key: LogicalKeyboardKey.escape,
         commandId: EditorCommandIds.clearSelection,
+      ),
+      // Word / line deletes — must precede bare Backspace/Delete.
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.backspace,
+        alt: true,
+        commandId: EditorCommandIds.deleteWordBackward,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.delete,
+        alt: true,
+        commandId: EditorCommandIds.deleteWordForward,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.backspace,
+        cmd: true,
+        control: true,
+        meta: false,
+        commandId: EditorCommandIds.deleteWordBackward,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.delete,
+        cmd: true,
+        control: true,
+        meta: false,
+        commandId: EditorCommandIds.deleteWordForward,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.backspace,
+        cmd: true,
+        meta: true,
+        control: false,
+        commandId: EditorCommandIds.deleteToLineStart,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.delete,
+        cmd: true,
+        meta: true,
+        control: false,
+        commandId: EditorCommandIds.deleteToLineEnd,
       ),
       EditorKeyBinding(
         key: LogicalKeyboardKey.backspace,
@@ -152,6 +196,54 @@ final class EditorKeymap {
         meta: true,
         control: false,
         commandId: EditorCommandIds.moveToLineEnd,
+      ),
+      // Block motion (VS Code line commands).
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.arrowUp,
+        alt: true,
+        shift: true,
+        commandId: EditorCommandIds.duplicateBlock,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.arrowDown,
+        alt: true,
+        shift: true,
+        commandId: EditorCommandIds.duplicateBlock,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.arrowUp,
+        alt: true,
+        shift: false,
+        commandId: EditorCommandIds.moveBlockUp,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.arrowDown,
+        alt: true,
+        shift: false,
+        commandId: EditorCommandIds.moveBlockDown,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.keyK,
+        cmd: true,
+        shift: true,
+        commandId: EditorCommandIds.deleteBlock,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.enter,
+        cmd: true,
+        shift: true,
+        commandId: EditorCommandIds.insertBlockAbove,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.enter,
+        cmd: true,
+        shift: false,
+        commandId: EditorCommandIds.insertBlockBelow,
+      ),
+      EditorKeyBinding(
+        key: LogicalKeyboardKey.keyL,
+        cmd: true,
+        commandId: EditorCommandIds.selectBlock,
       ),
       EditorKeyBinding(
         key: LogicalKeyboardKey.arrowUp,

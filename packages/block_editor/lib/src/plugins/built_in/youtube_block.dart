@@ -55,7 +55,8 @@ class _YouTubeBlockWidget extends StatelessWidget {
   final BlockNode node;
   final void Function(BlockEvent) onEvent;
 
-  static const double _maxPreviewWidth = 720.0;
+  /// Keep embeds document-friendly (not full content column).
+  static const double _maxPreviewWidth = 560.0;
   static const Color _youTubeRed = Color(0xFFFF0000);
 
   String get _videoId => node.attributes['videoId'] as String? ?? '';

@@ -281,9 +281,7 @@ class _FormattingToolbarState extends State<FormattingToolbar> {
         decoration: BoxDecoration(
           color: editorTheme.popover,
           borderRadius: BorderRadius.circular(editorTheme.radiusMd + 2),
-          border: Border.all(
-            color: editorTheme.border.withValues(alpha: 0.9),
-          ),
+          border: Border.all(color: editorTheme.border.withValues(alpha: 0.9)),
           boxShadow: [
             BoxShadow(
               color: editorTheme.foreground.withValues(alpha: 0.08),
@@ -421,6 +419,67 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
     widget.ops.applyAttributes(attrs);
   }
 
+  Future<void> _promptLink(BuildContext context) async {
+    final sel = widget.controller.selection;
+    if (sel is! ExpandedSelection) return;
+    String initial = '';
+    final ids = widget.controller.document.flatten().map((b) => b.id).toList();
+    final resolved = sel.resolveOrder(ids);
+    if (resolved.start.blockId == resolved.end.blockId) {
+      final node = widget.controller.document.findById(resolved.start.blockId);
+      var cursor = 0;
+      for (final op in node?.delta?.ops ?? const <DeltaOp>[]) {
+        if (op is! TextOp) {
+          cursor++;
+          continue;
+        }
+        final end = cursor + op.text.length;
+        if (end > resolved.start.offset && cursor < resolved.end.offset) {
+          initial = op.attributes.link ?? '';
+          break;
+        }
+        cursor = end;
+      }
+    }
+    final controller = TextEditingController(text: initial);
+    final theme = BlockEditorThemeData.fromContext(context);
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: theme.popover,
+          title: Text('Add link', style: theme.smallStyle),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: 'https://…',
+              hintStyle: theme.mutedStyle,
+            ),
+            style: theme.paragraphStyle.copyWith(fontSize: 14),
+            onSubmitted: (value) => Navigator.of(ctx).pop(value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Cancel', style: theme.mutedStyle),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+              child: Text(
+                'Apply',
+                style: theme.smallStyle.copyWith(color: theme.primary),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    controller.dispose();
+    if (url == null || url.isEmpty || !mounted) return;
+    widget.ops.applyLink(url);
+  }
+
   @override
   Widget build(BuildContext context) {
     final sel = widget.controller.selection;
@@ -505,7 +564,7 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
               icon: Icons.link,
               label: 'Link',
               state: attrs.link,
-              onPressed: () => widget.ops.applyLink(''),
+              onPressed: () => _promptLink(context),
             ),
           ]),
           divider(),
@@ -575,7 +634,7 @@ class _ToolbarButtonState extends State<_ToolbarButton> {
       iconColor = editorTheme.mutedForeground;
     }
 
-    return Tooltip(
+    return BlockEditorTooltip(
       message: widget.label,
       waitDuration: const Duration(milliseconds: 450),
       child: MouseRegion(

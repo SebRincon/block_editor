@@ -3,11 +3,36 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
+
+/// Selection / IME chrome shared to block items without rebuilding the list.
+@immutable
+final class _BlockChrome {
+  const _BlockChrome({required this.selection, required this.composing});
+
+  final EditorSelection selection;
+  final TextRange composing;
+
+  static const empty = _BlockChrome(
+    selection: EditorSelection.none,
+    composing: TextRange.empty,
+  );
+
+  @override
+  bool operator ==(Object other) {
+    return other is _BlockChrome &&
+        other.selection == selection &&
+        other.composing == composing;
+  }
+
+  @override
+  int get hashCode => Object.hash(selection, composing);
+}
 
 /// The root widget of the block editor.
 ///
@@ -78,14 +103,21 @@ class BlockEditorWidget extends StatefulWidget {
     this.selectionColor,
     this.onCustomEvent,
     this.onInlineLinkActivated,
-    this.onPasteText,
     this.variables = const {},
     this.toolbarBreakpoint = 768.0,
     this.showFormattingToolbar = true,
+    this.agentBlockId,
+    this.onPasteText,
+    this.slashCommandAllowlist,
     this.onColorPickerRequested,
     this.sourceEditingConfig,
     this.imageConfig,
-    this.slashCommandAllowlist,
+    this.videoConfig,
+    this.youTubeConfig,
+    this.fileConfig,
+    this.codeConfig,
+    this.calloutConfig,
+    this.linkConfig,
   });
 
   /// The controller that owns the document and selection state.
@@ -118,14 +150,6 @@ class BlockEditorWidget extends StatefulWidget {
   /// Called when the user activates an inline markdown / wiki link.
   final ValueChanged<InlineLinkActivation>? onInlineLinkActivated;
 
-  /// Gives a host first refusal for paste commands.
-  ///
-  /// Return null to continue with the platform plain-text clipboard. Return a
-  /// string to paste that value instead; an empty string claims the command
-  /// without changing the document. This lets hosts turn clipboard images
-  /// into managed Markdown references without exposing file paths here.
-  final Future<String?> Function()? onPasteText;
-
   /// The variable resolution map for inline [VariableOp] embeds.
   final Map<String, String> variables;
 
@@ -139,6 +163,21 @@ class BlockEditorWidget extends StatefulWidget {
   /// this to false to avoid showing a duplicate floating toolbar.
   final bool showFormattingToolbar;
 
+  /// Paints a noninteractive agent marker beside this block. The host owns
+  /// the lifetime of the signal and all edit permissions.
+  final ValueListenable<String?>? agentBlockId;
+
+  /// Restrict the slash palette to insertions of the given block types.
+  final Set<String>? slashCommandAllowlist;
+
+  /// Gives a host first refusal for paste commands.
+  ///
+  /// Return null to continue with the platform plain-text clipboard. Return a
+  /// string to paste that value instead; an empty string claims the command
+  /// without changing the document. This lets hosts turn clipboard images
+  /// into managed Markdown references without exposing file paths here.
+  final Future<String?> Function()? onPasteText;
+
   /// Optional callback invoked when the user taps a color button in the
   /// formatting toolbar.
   ///
@@ -151,12 +190,26 @@ class BlockEditorWidget extends StatefulWidget {
   /// code fences, Mermaid source, math source, and raw Markdown blocks.
   final BlockSourceEditingConfig? sourceEditingConfig;
 
-  /// Optional host rendering for image locations such as managed attachment
-  /// references that the block editor cannot resolve on its own.
+  /// Optional configuration for image blocks (local base directory, etc.).
   final ImageBlockConfig? imageConfig;
 
-  /// When set, the slash menu only lists these block types.
-  final Set<String>? slashCommandAllowlist;
+  /// Optional configuration for video blocks.
+  final VideoBlockConfig? videoConfig;
+
+  /// Optional configuration for YouTube blocks.
+  final YouTubeBlockConfig? youTubeConfig;
+
+  /// Optional configuration for file blocks.
+  final FileBlockConfig? fileConfig;
+
+  /// Optional configuration for code blocks.
+  final CodeBlockConfig? codeConfig;
+
+  /// Optional configuration for callout blocks.
+  final CalloutBlockConfig? calloutConfig;
+
+  /// Optional configuration for link cards.
+  final LinkBlockConfig? linkConfig;
 
   @override
   State<BlockEditorWidget> createState() => _BlockEditorWidgetState();
@@ -166,6 +219,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     implements TextInputClient {
   late StreamSubscription<DocumentChange> _changesSub;
   late StreamSubscription<EditorSelection> _selectionSub;
+  late StreamSubscription<String> _revealSub;
   late FocusNode _focusNode;
   late bool _ownsFocusNode;
   late EditorEditingOperations _ops;
@@ -175,6 +229,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   final OverlayPortalController _toolbarController = OverlayPortalController();
   final OverlayPortalController _slashMenuController =
       OverlayPortalController();
+  final GlobalKey<SlashCommandMenuState> _slashMenuKey =
+      GlobalKey<SlashCommandMenuState>();
   final OverlayPortalController _actionMenuController =
       OverlayPortalController();
   ScrollController? _internalScrollController;
@@ -200,8 +256,28 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   int _clickCount = 0;
   DateTime? _multiClickSelectionAt;
 
+  /// Sticky horizontal caret position for visual-line ↑/↓ (logical px).
+  double? _desiredCaretX;
+
+  int _revealGeneration = 0;
+
+  /// Selection/composing without rebuilding every list child via [setState].
+  final ValueNotifier<_BlockChrome> _chrome = ValueNotifier<_BlockChrome>(
+    _BlockChrome.empty,
+  );
+
   ScrollController get _scrollController =>
       widget.scrollController ?? _internalScrollController!;
+
+  void _publishChrome({EditorSelection? selection, TextRange? composing}) {
+    final next = _BlockChrome(
+      selection: selection ?? widget.controller.selection,
+      composing: composing ?? _composingRange,
+    );
+    final changed = _chrome.value != next;
+    if (!changed) return;
+    _chrome.value = next;
+  }
 
   KeyboardShortcutHandler _createShortcutHandler() {
     return KeyboardShortcutHandler(
@@ -219,6 +295,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         title: 'Move To Visual Line Start',
         category: 'Navigation',
         execute: (_) {
+          _desiredCaretX = null;
           _moveToVisualLineBoundary(end: false, expand: false);
           return const EditorCommandResult.handled();
         },
@@ -228,6 +305,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         title: 'Move To Visual Line End',
         category: 'Navigation',
         execute: (_) {
+          _desiredCaretX = null;
           _moveToVisualLineBoundary(end: true, expand: false);
           return const EditorCommandResult.handled();
         },
@@ -237,6 +315,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         title: 'Extend Selection To Visual Line Start',
         category: 'Selection',
         execute: (_) {
+          _desiredCaretX = null;
           _moveToVisualLineBoundary(end: false, expand: true);
           return const EditorCommandResult.handled();
         },
@@ -246,7 +325,53 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         title: 'Extend Selection To Visual Line End',
         category: 'Selection',
         execute: (_) {
+          _desiredCaretX = null;
           _moveToVisualLineBoundary(end: true, expand: true);
+          return const EditorCommandResult.handled();
+        },
+      ),
+      EditorCommand(
+        id: EditorCommandIds.moveLineUp,
+        title: 'Move Visual Line Up',
+        category: 'Navigation',
+        execute: (_) {
+          _moveVisualLine(down: false, expand: false);
+          return const EditorCommandResult.handled();
+        },
+      ),
+      EditorCommand(
+        id: EditorCommandIds.moveLineDown,
+        title: 'Move Visual Line Down',
+        category: 'Navigation',
+        execute: (_) {
+          _moveVisualLine(down: true, expand: false);
+          return const EditorCommandResult.handled();
+        },
+      ),
+      EditorCommand(
+        id: EditorCommandIds.extendSelectionUp,
+        title: 'Extend Selection Visual Line Up',
+        category: 'Selection',
+        execute: (_) {
+          _moveVisualLine(down: false, expand: true);
+          return const EditorCommandResult.handled();
+        },
+      ),
+      EditorCommand(
+        id: EditorCommandIds.extendSelectionDown,
+        title: 'Extend Selection Visual Line Down',
+        category: 'Selection',
+        execute: (_) {
+          _moveVisualLine(down: true, expand: true);
+          return const EditorCommandResult.handled();
+        },
+      ),
+      EditorCommand(
+        id: EditorCommandIds.formatLink,
+        title: 'Add Link',
+        category: 'Formatting',
+        execute: (_) {
+          unawaited(_promptAndApplyLink());
           return const EditorCommandResult.handled();
         },
       ),
@@ -265,19 +390,26 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     if (widget.scrollController == null) {
       _internalScrollController = ScrollController();
     }
+    _publishChrome();
     _changesSub = widget.controller.changes.listen((change) {
       if (!mounted) return;
-      if (change.type != ChangeType.update) setState(() {});
+      // Structural inserts/deletes need a list rebuild; per-block text updates
+      // already flow through streamForBlock without parent setState.
+      if (change.type != ChangeType.update) {
+        setState(() {});
+      }
       _ensureIMEConnectionForSelection();
       _syncIMEState();
     });
     _selectionSub = widget.controller.selectionStream.listen((sel) {
       if (!mounted) return;
-      setState(() {});
+      // Critical: do NOT setState the whole list on caret/selection moves.
+      _publishChrome(selection: sel);
       _ensureIMEConnectionForSelection();
       _syncIMEState();
       _updateToolbarVisibility(sel);
     });
+    _revealSub = widget.controller.revealRequests.listen(_revealBlock);
     _updateToolbarVisibility(widget.controller.selection);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -286,27 +418,89 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     });
   }
 
+  // A lazy ListView has no context for a distant match. Seek towards its
+  // root using the currently mounted window, then align the actual target.
+  // Each new request cancels earlier attempts (e.g. rapid Find Next).
+  void _revealBlock(String blockId) {
+    final generation = ++_revealGeneration;
+    final controller = widget.controller;
+    var rootId = blockId;
+    while (true) {
+      final parent = controller.parentIdOf(rootId);
+      if (parent == null) break;
+      rootId = parent;
+    }
+    void seek(int attempt) {
+      if (!mounted ||
+          widget.controller != controller ||
+          generation != _revealGeneration ||
+          !_scrollController.hasClients) {
+        return;
+      }
+      final ctx =
+          _blockKeys[blockId]?.currentContext ??
+          _blockKeys[rootId]?.currentContext;
+      if (ctx != null) {
+        unawaited(Scrollable.ensureVisible(ctx, alignment: .25));
+        return;
+      }
+      if (attempt >= 12) return;
+      final blocks = controller.document.blocks;
+      final index = blocks.indexWhere((b) => b.id == rootId);
+      if (index == -1) return;
+      final position = _scrollController.position;
+      final upper = position.maxScrollExtent;
+      var estimate = upper * index / math.max(1, blocks.length - 1);
+      if (attempt > 0) {
+        final first = blocks.indexWhere(
+          (b) => _blockKeys[b.id]?.currentContext != null,
+        );
+        final last = blocks.lastIndexWhere(
+          (b) => _blockKeys[b.id]?.currentContext != null,
+        );
+        if (first >= 0) {
+          final average = (upper + position.viewportDimension) / blocks.length;
+          final distance = index < first ? index - first : index - last;
+          estimate = position.pixels + distance * average;
+        }
+      }
+      _scrollController.jumpTo(estimate.clamp(0.0, upper));
+      WidgetsBinding.instance.addPostFrameCallback((_) => seek(attempt + 1));
+      WidgetsBinding.instance.scheduleFrame();
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => seek(0));
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   @override
   void didUpdateWidget(BlockEditorWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.endComposition();
+      _composingRange = TextRange.empty;
       _ops = EditorEditingOperations(widget.controller);
       _shortcuts = _createShortcutHandler();
       _changesSub.cancel();
       _selectionSub.cancel();
+      _revealSub.cancel();
       _changesSub = widget.controller.changes.listen((change) {
         if (!mounted) return;
-        if (change.type != ChangeType.update) setState(() {});
+        if (change.type != ChangeType.update) {
+          setState(() {});
+        }
         _ensureIMEConnectionForSelection();
         _syncIMEState();
       });
       _selectionSub = widget.controller.selectionStream.listen((sel) {
         if (!mounted) return;
-        setState(() {});
+        _publishChrome(selection: sel);
         _ensureIMEConnectionForSelection();
         _syncIMEState();
         _updateToolbarVisibility(sel);
       });
+      _revealSub = widget.controller.revealRequests.listen(_revealBlock);
+      _publishChrome();
     }
     if (oldWidget.focusNode != widget.focusNode) {
       _focusNode.removeListener(_onFocusChange);
@@ -340,10 +534,13 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   void dispose() {
     _changesSub.cancel();
     _selectionSub.cancel();
+    _revealSub.cancel();
     _focusNode.removeListener(_onFocusChange);
     if (_ownsFocusNode) _focusNode.dispose();
     _inputConnection?.close();
     _internalScrollController?.dispose();
+    widget.controller.endComposition();
+    _chrome.dispose();
     super.dispose();
   }
 
@@ -568,6 +765,20 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     });
   }
 
+  /// Focuses the editor now and again after the frame settles.
+  ///
+  /// Insertion is usually triggered by tapping an affordance (the hover "+",
+  /// a toggle's add-child). That tap can settle focus onto the button *after*
+  /// this handler runs, leaving a new block that shows a caret but swallows
+  /// typing. Re-requesting post-frame makes the editor win that race.
+  void _focusEditorAfterInsert() {
+    _focusNode.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_focusNode.hasFocus) _focusNode.requestFocus();
+    });
+  }
+
   void _insertParagraphAfterBlock(String blockId) {
     final blocks = widget.controller.document.blocks;
     final index = blocks.indexWhere((block) => block.id == blockId);
@@ -578,7 +789,66 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     );
     widget.controller.insertAt(index + 1, node);
     widget.controller.collapseSelection(node.id, 0);
-    _focusNode.requestFocus();
+    _focusEditorAfterInsert();
+  }
+
+  /// Builds a nested child block with the same chrome as a root block.
+  ///
+  /// Container blocks (toggles) delegate here so children behave like
+  /// ordinary blocks: their own caret and selection via [_BlockItemWidget],
+  /// plus the hover drag handle with its add-block and action-menu
+  /// affordances.
+  Widget _buildNestedBlock(BlockNode node, int number) {
+    final editorTheme = BlockEditorThemeData.fromContext(context);
+    final transient = node.type == BlockTypes.numberedList
+        ? node.copyWith(attributes: {...node.attributes, 'number': number})
+        : node;
+    final item = _BlockItemWidget(
+      key: _keyForBlock(node.id),
+      agentBlockId: widget.agentBlockId,
+      editorFocusNode: _focusNode,
+      initialNode: transient,
+      controller: widget.controller,
+      chromeListenable: _chrome,
+      paintSelectionOverContent: _usesBlockLevelSelection(node.type),
+      cursorColor: widget.cursorColor ?? editorTheme.cursor,
+      selectionColor: blockEditorSelectionFill(
+        widget.selectionColor ?? editorTheme.selection,
+      ),
+      onEvent: _handleEvent,
+    );
+    if (widget.readOnly) return item;
+    // Drag identity is the block id, so nested blocks drag and accept drops
+    // exactly like root blocks. index is unused by the id-based path.
+    return BlockDropTarget(
+      index: -1,
+      blockId: node.id,
+      onEvent: _handleEvent,
+      totalBlocks: widget.controller.document.blocks.length,
+      blockIdResolver: (_) => null,
+      child: BlockDragHandle(
+        index: -1,
+        blockId: node.id,
+        onEvent: _handleEvent,
+        readOnly: widget.readOnly,
+        onActionMenuRequested: _showActionMenu,
+        onAddBlockRequested: () => _insertNestedBlockAfter(node.id),
+        feedbackWidget: BlockGhost(node: node, width: _dragGhostMaxWidth()),
+        child: item,
+      ),
+    );
+  }
+
+  /// Adds a sibling paragraph after a nested block and focuses it.
+  void _insertNestedBlockAfter(String blockId) {
+    final node = BlockNode(
+      type: BlockTypes.paragraph,
+      delta: TextDelta.empty(),
+    );
+    if (widget.controller.insertSibling(blockId, node)) {
+      widget.controller.collapseSelection(node.id, 0);
+      _focusEditorAfterInsert();
+    }
   }
 
   GlobalKey _keyForBlock(String blockId) =>
@@ -645,7 +915,10 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   void _closeIMEConnection() {
     _inputConnection?.close();
     _inputConnection = null;
-    if (mounted) setState(() => _composingRange = TextRange.empty);
+    if (!mounted) return;
+    widget.controller.endComposition();
+    _composingRange = TextRange.empty;
+    _publishChrome(composing: TextRange.empty);
   }
 
   void _syncIMEState() {
@@ -678,6 +951,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     if (node == null) return;
     final currentText = node.delta?.plainText ?? '';
     final newText = value.text;
+    final composing =
+        value.isComposingRangeValid && !value.composing.isCollapsed;
+    if (composing) widget.controller.beginComposition(blockId);
     if (newText != currentText) {
       _applyTextChange(
         blockId,
@@ -687,7 +963,11 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         value.selection.affinity,
       );
     }
-    if (mounted) setState(() => _composingRange = value.composing);
+    if (!mounted) return;
+    if (!composing) widget.controller.endComposition();
+    if (_composingRange == value.composing) return;
+    _composingRange = value.composing;
+    _publishChrome(composing: value.composing);
   }
 
   void _applyTextChange(
@@ -734,6 +1014,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     widget.controller.collapseSelection(
       blockId,
       newCursorOffset.clamp(0, newText.length),
+      afterTyping: true,
       affinity: affinity,
     );
   }
@@ -842,7 +1123,10 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   @override
   void connectionClosed() {
     _inputConnection = null;
-    if (mounted) setState(() => _composingRange = TextRange.empty);
+    if (!mounted) return;
+    widget.controller.endComposition();
+    _composingRange = TextRange.empty;
+    _publishChrome(composing: TextRange.empty);
   }
 
   // `TextInputClient.onFocusReceived` exists from Flutter 3.45 onward (iOS
@@ -911,7 +1195,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       case TapEvent():
         // Multi-click word/block select already handled the gesture; ignore
         // the follow-up GestureDetector onTap so it does not collapse.
-        if (_shouldIgnoreTapCollapse) return;
+        if (_shouldIgnoreTapCollapse) {
+          return;
+        }
         final offset = event.offset < 0 ? 0 : event.offset;
         widget.controller.collapseSelection(
           event.blockId,
@@ -939,6 +1225,10 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         _resizeTableColumn(event);
       case TableRowResizedEvent():
         _resizeTableRow(event);
+      case TableRowMovedEvent():
+        _moveTableRow(event);
+      case TableColumnMovedEvent():
+        _moveTableColumn(event);
       case CodeBlockChangedEvent():
         _updateCodeBlock(event);
       case MathBlockChangedEvent():
@@ -951,9 +1241,24 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         _updateCalloutTitle(event);
       case CalloutVariantChangedEvent():
         _updateCalloutVariant(event);
+      case ToggleChildInsertRequestedEvent():
+        _insertToggleChild(event.blockId);
+      case ToggleContentChangedEvent():
+        _updateToggleContent(event);
       case BlockReorderedEvent():
         widget.controller.move(event.blockId, event.newIndex);
+      case BlockMovedBeforeEvent():
+        widget.controller.moveBefore(event.blockId, event.targetBlockId);
       case CustomBlockEvent():
+        if (event.eventType == 'code_language_set' && event.payload is String) {
+          final node = widget.controller.document.findById(event.blockId);
+          if (node != null && node.type == BlockTypes.code) {
+            widget.controller.updateAttributes(event.blockId, {
+              ...node.attributes,
+              'language': event.payload as String,
+            });
+          }
+        }
         widget.onCustomEvent?.call(event);
     }
   }
@@ -1148,6 +1453,107 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     });
   }
 
+  void _moveTableRow(TableRowMovedEvent event) {
+    final node = widget.controller.document.findById(event.blockId);
+    if (node == null || node.type != BlockTypes.table) return;
+
+    final headers = _tableHeaders(node);
+    final rows = _tableRows(node, headers.length);
+    if (rows.length <= 1) return;
+    final from = event.fromIndex.clamp(0, rows.length - 1).toInt();
+    final to = event.toIndex.clamp(0, rows.length - 1).toInt();
+    if (from == to) return;
+
+    final moved = rows.removeAt(from);
+    rows.insert(to, moved);
+
+    widget.controller.updateAttributes(event.blockId, {
+      'headers': headers,
+      'rows': rows,
+      'tableRowHeights': _dimensionAttributeMap(
+        _moveDimensionMap(
+          _tableDimensionMap(node.attributes['tableRowHeights']),
+          from,
+          to,
+          rows.length,
+        ),
+      ),
+    });
+  }
+
+  void _moveTableColumn(TableColumnMovedEvent event) {
+    final node = widget.controller.document.findById(event.blockId);
+    if (node == null || node.type != BlockTypes.table) return;
+
+    final headers = _tableHeaders(node);
+    final rows = _tableRows(node, headers.length);
+    if (headers.length <= 1) return;
+    final from = event.fromIndex.clamp(0, headers.length - 1).toInt();
+    final to = event.toIndex.clamp(0, headers.length - 1).toInt();
+    if (from == to) return;
+
+    final columnCount = headers.length;
+    final header = headers.removeAt(from);
+    headers.insert(to, header);
+    for (final row in rows) {
+      while (row.length < columnCount) {
+        row.add('');
+      }
+      final cell = row.removeAt(from);
+      row.insert(to, cell);
+    }
+
+    final updatedAttributes = <String, dynamic>{
+      'headers': headers,
+      'rows': rows,
+      'tableColumnWidths': _dimensionAttributeMap(
+        _moveDimensionMap(
+          _tableDimensionMap(node.attributes['tableColumnWidths']),
+          from,
+          to,
+          columnCount,
+        ),
+      ),
+    };
+
+    final alignments = _tableAlignments(node);
+    if (alignments.isNotEmpty) {
+      while (alignments.length < columnCount) {
+        alignments.add('');
+      }
+      final movedAlign = alignments.removeAt(from);
+      alignments.insert(to, movedAlign);
+      updatedAttributes['alignments'] = alignments;
+    }
+
+    widget.controller.updateAttributes(event.blockId, updatedAttributes);
+  }
+
+  /// Permutes a sparse dimension map when an index moves from [from] to [to].
+  Map<int, double> _moveDimensionMap(
+    Map<int, double> source,
+    int from,
+    int to,
+    int length,
+  ) {
+    if (from == to || length <= 0) return source;
+    final list = List<double?>.filled(length, null);
+    for (final entry in source.entries) {
+      if (entry.key >= 0 && entry.key < length) {
+        list[entry.key] = entry.value;
+      }
+    }
+    // Source was sized for pre-move length (== length after move for rows/cols).
+    final item = list.removeAt(from.clamp(0, list.length - 1));
+    list.insert(to.clamp(0, list.length), item);
+    final out = <int, double>{};
+    for (var i = 0; i < list.length; i++) {
+      final value = list[i];
+      if (value != null) out[i] = value;
+    }
+    return out;
+  }
+
   void _updateCodeBlock(CodeBlockChangedEvent event) {
     final node = widget.controller.document.findById(event.blockId);
     if (node == null || node.type != BlockTypes.code) return;
@@ -1190,6 +1596,35 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     widget.controller.updateAttributes(event.blockId, {'title': event.title});
   }
 
+  /// Appends an empty paragraph inside [toggleId] and focuses it.
+  void _insertToggleChild(String toggleId) {
+    if (widget.readOnly) return;
+    final node = widget.controller.document.findById(toggleId);
+    if (node == null || node.type != BlockTypes.toggle) return;
+    final child = BlockNode(
+      type: BlockTypes.paragraph,
+      delta: TextDelta.empty(),
+    );
+    widget.controller.runBatch(() {
+      if (widget.controller.appendChild(toggleId, child)) {
+        widget.controller.collapseSelection(child.id, 0);
+      }
+    });
+    _focusEditorAfterInsert();
+  }
+
+  void _updateToggleContent(ToggleContentChangedEvent event) {
+    final node = widget.controller.document.findById(event.blockId);
+    if (node == null || node.type != BlockTypes.toggle) return;
+    widget.controller.update(
+      event.blockId,
+      node.copyWith(
+        delta: TextDelta.fromPlainText(event.summary),
+        attributes: {...node.attributes, 'body': event.body},
+      ),
+    );
+  }
+
   void _updateCalloutVariant(CalloutVariantChangedEvent event) {
     final node = widget.controller.document.findById(event.blockId);
     if (node == null || node.type != BlockTypes.callout) return;
@@ -1199,12 +1634,36 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (widget.readOnly) return KeyEventResult.ignored;
-    if (_embeddedInputFocusDepth > 0) return KeyEventResult.ignored;
+    // The human always wins: mark input before any handling, so an agent
+    // action cannot slip through behind this keystroke.
+    if (widget.readOnly) {
+      return KeyEventResult.ignored;
+    }
+    if (_embeddedInputFocusDepth > 0) {
+      return KeyEventResult.ignored;
+    }
+
+    // Slash menu: route overlay keys without stealing editor focus.
+    if (_slashMenuVisible) {
+      final menu = _slashMenuKey.currentState;
+      if (menu != null) {
+        final overlay = menu.handleKey(event, mutateDocument: false);
+        if (overlay == KeyEventResult.handled) return overlay;
+      }
+    }
+
     final clipboardResult = _handleClipboardShortcut(event);
-    if (clipboardResult == KeyEventResult.handled) return clipboardResult;
+    if (clipboardResult == KeyEventResult.handled) {
+      return clipboardResult;
+    }
     final result = _shortcuts.handle(event, ModifierKeys.fromHardware());
-    if (result == KeyEventResult.handled) _checkSlashTrigger(event);
+    if (result == KeyEventResult.handled) {
+      _checkSlashTrigger(event);
+      // After text edits, keep slash filter in sync / dismiss if `/` gone.
+      if (_slashMenuVisible) {
+        _slashMenuKey.currentState?.syncFilterFromDocument();
+      }
+    }
     return result;
   }
 
@@ -1248,19 +1707,23 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   }
 
   Future<void> _pasteFromClipboard() async {
+    final controller = widget.controller;
+    final revision = controller.revision;
+    final selection = controller.selection;
     final intercepted = await widget.onPasteText?.call();
     if (!mounted) return;
-    if (intercepted != null) {
-      if (intercepted.isNotEmpty) {
-        _ops.pasteText(intercepted);
-        _syncIMEState();
-      }
+    final text =
+        intercepted ?? (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (!mounted ||
+        widget.readOnly ||
+        controller != widget.controller ||
+        revision != controller.revision ||
+        selection != controller.selection ||
+        controller.isComposing ||
+        text == null ||
+        text.isEmpty) {
       return;
     }
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted) return;
-    final text = data?.text;
-    if (text == null || text.isEmpty) return;
     // Single undo unit + Markdown-aware block insert (no char-by-char).
     _ops.pasteText(text);
     _syncIMEState();
@@ -1433,6 +1896,270 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     );
   }
 
+  /// Visual-line ↑/↓ with sticky [desired-x] across wraps and blocks.
+  void _moveVisualLine({required bool down, required bool expand}) {
+    final sel = widget.controller.selection;
+    final SelectionPoint point;
+    final SelectionPoint anchor;
+    if (sel is CollapsedSelection) {
+      point = sel.point;
+      anchor = sel.point;
+    } else if (sel is ExpandedSelection) {
+      point = sel.focus;
+      anchor = sel.anchor;
+    } else {
+      return;
+    }
+
+    final painterData = _painterForBlock(point.blockId);
+    if (painterData == null) {
+      // Structural block — fall back to block-boundary jump.
+      if (down) {
+        _ops.moveLineDown();
+      } else {
+        _ops.moveLineUp();
+      }
+      _desiredCaretX = null;
+      return;
+    }
+
+    final (painter, delta, textLength, variables) = painterData;
+    final visualOffset = modelToVisualOffset(
+      delta,
+      point.offset,
+      variables,
+    ).clamp(0, painter.text?.toPlainText().length ?? 0);
+    final caretPrototype = Rect.fromLTWH(0, 0, 1, painter.preferredLineHeight);
+    final caretOffset = painter.getOffsetForCaret(
+      TextPosition(offset: visualOffset, affinity: point.affinity),
+      caretPrototype,
+    );
+    _desiredCaretX ??= caretOffset.dx;
+
+    final lines = painter.computeLineMetrics();
+    if (lines.isEmpty) {
+      if (down) {
+        _ops.moveLineDown();
+      } else {
+        _ops.moveLineUp();
+      }
+      return;
+    }
+
+    // Find current visual line index.
+    var lineIndex = 0;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final top = line.baseline - line.ascent;
+      final bottom = top + line.height;
+      if (caretOffset.dy >= top - 0.5 && caretOffset.dy <= bottom + 0.5) {
+        lineIndex = i;
+        break;
+      }
+      if (i == lines.length - 1) lineIndex = i;
+    }
+
+    final targetLineIndex = down ? lineIndex + 1 : lineIndex - 1;
+    if (targetLineIndex >= 0 && targetLineIndex < lines.length) {
+      final line = lines[targetLineIndex];
+      final lineTop = line.baseline - line.ascent;
+      final midY = lineTop + line.height / 2;
+      final x = _desiredCaretX!.clamp(line.left, line.left + line.width + 0.1);
+      final pos = painter.getPositionForOffset(Offset(x, midY));
+      final model = visualToModelOffset(
+        delta,
+        pos.offset,
+        variables,
+      ).clamp(0, textLength);
+      final target = SelectionPoint(
+        blockId: point.blockId,
+        offset: model,
+        affinity: pos.affinity,
+      );
+      if (expand) {
+        widget.controller.updateSelection(
+          ExpandedSelection(anchor: anchor, focus: target),
+        );
+      } else {
+        widget.controller.collapseSelection(
+          target.blockId,
+          target.offset,
+          affinity: target.affinity,
+        );
+      }
+      return;
+    }
+
+    // Cross block boundary, preserve desired X when possible.
+    final blocks = widget.controller.document.flatten();
+    final index = blocks.indexWhere((b) => b.id == point.blockId);
+    if (index < 0) return;
+    final nextIndex = down ? index + 1 : index - 1;
+    if (nextIndex < 0 || nextIndex >= blocks.length) return;
+    final next = blocks[nextIndex];
+    final nextData = _painterForBlock(next.id);
+    if (nextData == null) {
+      if (down) {
+        widget.controller.collapseSelection(next.id, 0);
+      } else {
+        widget.controller.collapseSelection(
+          next.id,
+          next.delta?.plainText.length ?? 0,
+        );
+      }
+      return;
+    }
+    final (nextPainter, nextDelta, nextLen, nextVars) = nextData;
+    final nextLines = nextPainter.computeLineMetrics();
+    if (nextLines.isEmpty) {
+      widget.controller.collapseSelection(next.id, down ? 0 : nextLen);
+      return;
+    }
+    final line = down ? nextLines.first : nextLines.last;
+    final lineTop = line.baseline - line.ascent;
+    final midY = lineTop + line.height / 2;
+    final x = (_desiredCaretX ?? 0).clamp(
+      line.left,
+      line.left + line.width + 0.1,
+    );
+    final pos = nextPainter.getPositionForOffset(Offset(x, midY));
+    final model = visualToModelOffset(
+      nextDelta,
+      pos.offset,
+      nextVars,
+    ).clamp(0, nextLen);
+    final target = SelectionPoint(
+      blockId: next.id,
+      offset: model,
+      affinity: pos.affinity,
+    );
+    if (expand) {
+      widget.controller.updateSelection(
+        ExpandedSelection(anchor: anchor, focus: target),
+      );
+    } else {
+      widget.controller.collapseSelection(
+        target.blockId,
+        target.offset,
+        affinity: target.affinity,
+      );
+    }
+  }
+
+  (TextPainter, TextDelta, int, Map<String, String>)? _painterForBlock(
+    String blockId,
+  ) {
+    final node = widget.controller.document.findById(blockId);
+    if (node == null || node.delta == null) return null;
+    final renderer = _findRichTextRenderer(blockId);
+    if (renderer == null) return null;
+    final box = renderer.context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final variables =
+        BlockEditorScope.maybeOf(renderer.context)?.variables ??
+        widget.variables;
+    final effectiveBase = resolveBlockEditorTextStyle(
+      renderer.context,
+      renderer.widget.baseStyle,
+    );
+    final delta = node.delta!;
+    final span = buildMeasurementSpan(
+      delta,
+      effectiveBase,
+      variables,
+      MarkdownDocumentThemeData.fromContext(renderer.context),
+    );
+    final painter = TextPainter(
+      text: span,
+      textAlign: renderer.widget.textAlign,
+      textDirection: Directionality.of(renderer.context),
+      textScaler: MediaQuery.textScalerOf(renderer.context),
+      textHeightBehavior: blockEditorTextHeightBehavior,
+    )..layout(maxWidth: box.size.width);
+    return (painter, delta, delta.plainText.length, variables);
+  }
+
+  Future<void> _promptAndApplyLink() async {
+    if (widget.readOnly) return;
+    final sel = widget.controller.selection;
+    if (sel is! ExpandedSelection && sel is! CollapsedSelection) return;
+
+    String initial = '';
+    if (sel is ExpandedSelection) {
+      final ids = widget.controller.document
+          .flatten()
+          .map((b) => b.id)
+          .toList();
+      final resolved = sel.resolveOrder(ids);
+      if (resolved.start.blockId == resolved.end.blockId) {
+        final node = widget.controller.document.findById(
+          resolved.start.blockId,
+        );
+        final ops = node?.delta?.ops ?? const <DeltaOp>[];
+        // Prefer existing link on first selected op.
+        var cursor = 0;
+        for (final op in ops) {
+          if (op is! TextOp) {
+            cursor++;
+            continue;
+          }
+          final end = cursor + op.text.length;
+          if (end > resolved.start.offset && cursor < resolved.end.offset) {
+            initial = op.attributes.link ?? '';
+            break;
+          }
+          cursor = end;
+        }
+      }
+    }
+
+    final context = _editorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    final controller = TextEditingController(text: initial);
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final theme = BlockEditorThemeData.fromContext(ctx);
+        return AlertDialog(
+          backgroundColor: theme.popover,
+          title: Text('Add link', style: theme.smallStyle),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: 'https://…',
+              hintStyle: theme.mutedStyle,
+            ),
+            style: theme.paragraphStyle.copyWith(fontSize: 14),
+            onSubmitted: (value) => Navigator.of(ctx).pop(value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Cancel', style: theme.mutedStyle),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+              child: Text(
+                'Apply',
+                style: theme.smallStyle.copyWith(color: theme.primary),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    controller.dispose();
+    if (url == null || url.isEmpty) return;
+    if (widget.controller.selection is ExpandedSelection) {
+      _ops.applyLink(url);
+    } else {
+      // No selection: insert linked text using the URL as label.
+      _ops.applyLink(url);
+      _ops.insertCharacter(url);
+    }
+  }
+
   int _visualLineBoundaryOffset(
     TextPainter painter,
     TextPosition position, {
@@ -1573,7 +2300,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   ///
   /// Top half → start of block content, bottom half → end, so dragging
   /// through the block expands to the full surface (combined with
-  /// [_isFullyCovered] whole-block wash for multi-block spans).
+  /// whole-block selection wash for multi-block spans).
   SelectionPoint _selectionPointFromStructuralBlock(
     BlockNode block,
     RenderBox box,
@@ -1688,53 +2415,12 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       case BlockTypes.mermaid:
       case BlockTypes.rawMarkdown:
       case BlockTypes.link:
+      case BlockTypes.toc:
+      case BlockTypes.toggle:
         return true;
       default:
         return false;
     }
-  }
-
-  bool _isFullyCovered(String blockId) {
-    final sel = widget.controller.selection;
-    if (sel is! ExpandedSelection) return false;
-    final covered = widget.controller.selectedBlockIds;
-    if (!covered.contains(blockId)) return false;
-
-    final node = widget.controller.document.findById(blockId);
-    if (node == null) return false;
-
-    // Intermediate blocks of a 3+ block span always get a full wash.
-    if (covered.length >= 3 &&
-        covered.sublist(1, covered.length - 1).contains(blockId)) {
-      return true;
-    }
-
-    // Structural blocks (code/table/media) have no partial inline highlight —
-    // any multi-block selection that includes them washes the whole surface.
-    if (covered.length >= 2 && _usesBlockLevelSelection(node.type)) {
-      return true;
-    }
-
-    // Single-block whole selection (including structural with empty delta).
-    if (covered.length == 1 && covered.single == blockId) {
-      final length = node.delta?.plainText.length ?? 0;
-      final ids = widget.controller.document
-          .flatten()
-          .map((b) => b.id)
-          .toList();
-      final resolved = sel.resolveOrder(ids);
-      if (resolved.start.blockId != blockId ||
-          resolved.end.blockId != blockId) {
-        return false;
-      }
-      if (_usesBlockLevelSelection(node.type) && length == 0) {
-        // Tables/media store content in attributes; any expanded range is full.
-        return true;
-      }
-      return resolved.start.offset == 0 && resolved.end.offset >= length;
-    }
-
-    return false;
   }
 
   int _resolveNumber(List<BlockNode> blocks, int index) {
@@ -1793,6 +2479,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       BlockTypes.mermaid => const EdgeInsets.only(top: 10, bottom: 14),
       BlockTypes.rawMarkdown => const EdgeInsets.only(top: 10, bottom: 14),
       BlockTypes.table => const EdgeInsets.only(top: 10, bottom: 14),
+      // Notion-like toggle: tight vertical rhythm with surrounding prose.
+      BlockTypes.toggle => const EdgeInsets.only(top: 1, bottom: 1),
+      BlockTypes.toc => const EdgeInsets.only(top: 10, bottom: 14),
       BlockTypes.divider => const EdgeInsets.symmetric(vertical: 14),
       _ => const EdgeInsets.only(top: 4, bottom: 10),
     }, spacingScale);
@@ -1820,24 +2509,6 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         type == BlockTypes.todo;
   }
 
-  EditorSelection _selectionForBlock(String blockId) {
-    if (widget.readOnly) return EditorSelection.none;
-    final sel = widget.controller.selection;
-    if (sel is! ExpandedSelection) return sel;
-    final ids = widget.controller.document.flatten().map((b) => b.id).toList();
-    final resolved = sel.resolveOrder(ids);
-    if (!widget.controller.selectedBlockIds.contains(blockId)) {
-      return EditorSelection.none;
-    }
-    return ExpandedSelection(anchor: resolved.start, focus: resolved.end);
-  }
-
-  String? _focusedBlockId() {
-    final sel = widget.controller.selection;
-    if (sel is CollapsedSelection) return sel.point.blockId;
-    return null;
-  }
-
   double _editorWidth() {
     final context = _editorKey.currentContext;
     if (context == null || !context.mounted) return widget.toolbarBreakpoint;
@@ -1855,7 +2526,6 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   @override
   Widget build(BuildContext context) {
     final blocks = widget.controller.document.blocks;
-    final focusedId = _focusedBlockId();
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final cursorColor = widget.cursorColor ?? editorTheme.cursor;
     // Cap opaque host selection colors so full-block washes match inline
@@ -1866,13 +2536,14 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
     final list = ListView.builder(
       controller: _scrollController,
+      physics: const ClampingScrollPhysics(
+        parent: RangeMaintainingScrollPhysics(),
+      ),
       padding: widget.padding,
-      physics: const ClampingScrollPhysics(),
       itemCount: blocks.length,
       itemBuilder: (context, index) {
         final rawNode = blocks[index];
         final blockKey = _keyForBlock(rawNode.id);
-        final selection = _selectionForBlock(rawNode.id);
         final number = rawNode.type == BlockTypes.numberedList
             ? _resolveNumber(blocks, index)
             : 1;
@@ -1881,13 +2552,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
                 attributes: {...rawNode.attributes, 'number': number},
               )
             : rawNode;
-        final covered = _isFullyCovered(rawNode.id);
-        final composing = focusedId == rawNode.id
-            ? _composingRange
-            : TextRange.empty;
 
-        return BlockDropTarget(
-          key: ValueKey('drop_${rawNode.id}'),
+        final spacing = _spacingForBlock(context, blocks, index);
+        final child = BlockDropTarget(
           index: index,
           blockId: rawNode.id,
           onEvent: _handleEvent,
@@ -1895,9 +2562,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
           blockIdResolver: (dragIndex) =>
               dragIndex < blocks.length ? blocks[dragIndex].id : null,
           child: Padding(
-            padding: _spacingForBlock(context, blocks, index),
+            padding: spacing,
             child: BlockDragHandle(
-              key: ValueKey('handle_${rawNode.id}'),
               index: index,
               blockId: rawNode.id,
               onEvent: _handleEvent,
@@ -1913,21 +2579,23 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
               child: KeyedSubtree(
                 key: blockKey,
                 child: _BlockItemWidget(
-                  key: ValueKey(rawNode.id),
+                  agentBlockId: widget.agentBlockId,
+                  editorFocusNode: _focusNode,
                   initialNode: node,
                   controller: widget.controller,
-                  selection: selection,
-                  covered: covered,
-                  editorFocusNode: _focusNode,
+                  chromeListenable: _chrome,
+                  paintSelectionOverContent: _usesBlockLevelSelection(
+                    rawNode.type,
+                  ),
                   cursorColor: cursorColor,
                   selectionColor: selectionColor,
                   onEvent: _handleEvent,
-                  composingRange: composing,
                 ),
               ),
             ),
           ),
         );
+        return child;
       },
     );
     final selectionSurface = Listener(
@@ -1941,12 +2609,20 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
     if (widget.readOnly) {
       return BlockEditorScope(
+        controller: widget.controller,
         variables: widget.variables,
         readOnly: true,
         cursorColor: cursorColor,
         selectionColor: selectionColor,
-        imageConfig: widget.imageConfig,
         sourceEditingConfig: widget.sourceEditingConfig,
+        imageConfig: widget.imageConfig,
+        videoConfig: widget.videoConfig,
+        youTubeConfig: widget.youTubeConfig,
+        fileConfig: widget.fileConfig,
+        codeConfig: widget.codeConfig,
+        calloutConfig: widget.calloutConfig,
+        linkConfig: widget.linkConfig,
+        nestedBlockBuilder: _buildNestedBlock,
         child: selectionSurface,
       );
     }
@@ -1961,6 +2637,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     final menuLayer = OverlayPortal(
       controller: _slashMenuController,
       overlayChildBuilder: (_) => SlashCommandMenu(
+        key: _slashMenuKey,
         controller: widget.controller,
         ops: _ops,
         anchorKey: _slashTriggerBlockId != null
@@ -2002,14 +2679,22 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         : menuLayer;
 
     return BlockEditorScope(
+      controller: widget.controller,
       variables: widget.variables,
       readOnly: false,
       cursorColor: cursorColor,
       selectionColor: selectionColor,
       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
       onInlineLinkActivated: widget.onInlineLinkActivated,
-      imageConfig: widget.imageConfig,
       sourceEditingConfig: widget.sourceEditingConfig,
+      imageConfig: widget.imageConfig,
+      videoConfig: widget.videoConfig,
+      youTubeConfig: widget.youTubeConfig,
+      fileConfig: widget.fileConfig,
+      codeConfig: widget.codeConfig,
+      calloutConfig: widget.calloutConfig,
+      linkConfig: widget.linkConfig,
+      nestedBlockBuilder: _buildNestedBlock,
       child: editorChild,
     );
   }
@@ -2104,26 +2789,29 @@ final class _RichTextRendererEntry {
 class _BlockItemWidget extends StatefulWidget {
   const _BlockItemWidget({
     super.key,
+    this.agentBlockId,
+    required this.editorFocusNode,
     required this.initialNode,
     required this.controller,
-    required this.selection,
-    required this.covered,
-    required this.editorFocusNode,
+    required this.chromeListenable,
     required this.cursorColor,
     required this.selectionColor,
     required this.onEvent,
-    required this.composingRange,
+    this.paintSelectionOverContent = false,
   });
+
+  final ValueListenable<String?>? agentBlockId;
+  final FocusNode editorFocusNode;
 
   final BlockNode initialNode;
   final BlockController controller;
-  final EditorSelection selection;
-  final bool covered;
-  final FocusNode editorFocusNode;
+  final ValueListenable<_BlockChrome> chromeListenable;
   final Color cursorColor;
   final Color selectionColor;
   final void Function(BlockEvent) onEvent;
-  final TextRange composingRange;
+
+  /// True for code/table/media — wash paints above opaque surfaces.
+  final bool paintSelectionOverContent;
 
   @override
   State<_BlockItemWidget> createState() => _BlockItemWidgetState();
@@ -2132,6 +2820,32 @@ class _BlockItemWidget extends StatefulWidget {
 class _BlockItemWidgetState extends State<_BlockItemWidget> {
   late BlockNode _node;
   StreamSubscription<BlockNode>? _blockSub;
+  late _BlockChrome _chrome;
+  late EditorSelection _localSelection;
+  late bool _covered;
+  late bool _wholeBlockFocus;
+  late TextRange _composing;
+
+  /// Blocks with no inline caret of their own: when a collapsed selection
+  /// lands on them (arrow navigation, tap), the whole block highlights so
+  /// the cursor never disappears (Notion-style).
+  static bool _blockLevelCaretType(String type) {
+    switch (type) {
+      case BlockTypes.divider:
+      case BlockTypes.image:
+      case BlockTypes.video:
+      case BlockTypes.youtube:
+      case BlockTypes.file:
+      case BlockTypes.link:
+      case BlockTypes.toc:
+      case BlockTypes.math:
+      case BlockTypes.mermaid:
+      case BlockTypes.rawMarkdown:
+        return true;
+      default:
+        return false;
+    }
+  }
 
   BlockNode _applyTransientAttributes(BlockNode updated) {
     final transientNumber = widget.initialNode.attributes['number'];
@@ -2144,10 +2858,85 @@ class _BlockItemWidgetState extends State<_BlockItemWidget> {
     );
   }
 
+  void _applyChrome(_BlockChrome chrome, {required bool notify}) {
+    final blockId = widget.initialNode.id;
+    final selection = chrome.selection;
+    final involves = _selectionInvolves(selection, blockId);
+    final covered = _isBlockCovered(selection, blockId);
+    final focused =
+        selection is CollapsedSelection && selection.point.blockId == blockId;
+    final composing = focused ? chrome.composing : TextRange.empty;
+    final wholeBlockFocus =
+        focused && _blockLevelCaretType(widget.initialNode.type);
+    final local = involves
+        ? (covered ? EditorSelection.none : selection)
+        : EditorSelection.none;
+
+    final changed =
+        covered != _covered ||
+        wholeBlockFocus != _wholeBlockFocus ||
+        local != _localSelection ||
+        composing != _composing;
+    _chrome = chrome;
+    _covered = covered;
+    _wholeBlockFocus = wholeBlockFocus;
+    _localSelection = local;
+    _composing = composing;
+    if (notify && changed && mounted) {
+      setState(() {});
+    }
+  }
+
+  bool _selectionInvolves(EditorSelection sel, String blockId) {
+    if (sel is CollapsedSelection) return sel.point.blockId == blockId;
+    if (sel is! ExpandedSelection) return false;
+    final ids = widget.controller.selectedBlockIds;
+    return ids.contains(blockId);
+  }
+
+  bool _isBlockCovered(EditorSelection sel, String blockId) {
+    if (sel is! ExpandedSelection) return false;
+    final covered = widget.controller.selectedBlockIds;
+    if (!covered.contains(blockId)) return false;
+    final node = widget.controller.document.findById(blockId);
+    if (node == null) return false;
+    if (covered.length >= 3 &&
+        covered.sublist(1, covered.length - 1).contains(blockId)) {
+      return true;
+    }
+    if (covered.length >= 2 && widget.paintSelectionOverContent) {
+      return true;
+    }
+    if (covered.length == 1 && covered.single == blockId) {
+      final length = node.delta?.plainText.length ?? 0;
+      final ids = widget.controller.document
+          .flatten()
+          .map((b) => b.id)
+          .toList();
+      final resolved = sel.resolveOrder(ids);
+      if (resolved.start.blockId != blockId ||
+          resolved.end.blockId != blockId) {
+        return false;
+      }
+      if (widget.paintSelectionOverContent && length == 0) return true;
+      return resolved.start.offset == 0 && resolved.end.offset >= length;
+    }
+    return false;
+  }
+
+  void _onChrome() => _applyChrome(widget.chromeListenable.value, notify: true);
+
   @override
   void initState() {
     super.initState();
     _node = widget.initialNode;
+    _chrome = widget.chromeListenable.value;
+    _covered = false;
+    _wholeBlockFocus = false;
+    _localSelection = EditorSelection.none;
+    _composing = TextRange.empty;
+    _applyChrome(_chrome, notify: false);
+    widget.chromeListenable.addListener(_onChrome);
     _blockSub = widget.controller.streamForBlock(widget.initialNode.id).listen((
       updated,
     ) {
@@ -2158,6 +2947,11 @@ class _BlockItemWidgetState extends State<_BlockItemWidget> {
   @override
   void didUpdateWidget(_BlockItemWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.chromeListenable != widget.chromeListenable) {
+      oldWidget.chromeListenable.removeListener(_onChrome);
+      widget.chromeListenable.addListener(_onChrome);
+      _applyChrome(widget.chromeListenable.value, notify: true);
+    }
     if (oldWidget.initialNode.id != widget.initialNode.id ||
         oldWidget.controller != widget.controller) {
       _blockSub?.cancel();
@@ -2169,6 +2963,7 @@ class _BlockItemWidgetState extends State<_BlockItemWidget> {
               setState(() => _node = _applyTransientAttributes(updated));
             }
           });
+      _applyChrome(widget.chromeListenable.value, notify: true);
     } else {
       _node = widget.initialNode;
     }
@@ -2176,37 +2971,99 @@ class _BlockItemWidgetState extends State<_BlockItemWidget> {
 
   @override
   void dispose() {
+    widget.chromeListenable.removeListener(_onChrome);
     _blockSub?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final effectiveSelection = widget.covered
+    final effectiveSelection = _covered
         ? EditorSelection.none
-        : widget.selection;
-    final renderer = BlockRenderer(
-      node: _node,
-      onEvent: widget.onEvent,
-      selection: effectiveSelection,
-    );
+        : _localSelection;
     return BlockSelectionOverlay(
-      isCovered: widget.covered,
+      // Whole-block focus keeps the cursor visible on caret-less blocks.
+      isCovered: _covered || _wholeBlockFocus,
       highlightColor: widget.selectionColor,
+      paintOverContent: widget.paintSelectionOverContent,
       child: ListenableBuilder(
         listenable: widget.editorFocusNode,
-        child: renderer,
-        builder: (context, child) {
-          return BlockCursor(
-            blockId: _node.id,
-            delta: _node.delta ?? TextDelta.empty(),
+        builder: (context, child) => BlockCursor(
+          blockId: _node.id,
+          delta: _node.delta ?? TextDelta.empty(),
+          selection: effectiveSelection,
+          cursorColor: widget.editorFocusNode.hasPrimaryFocus
+              ? widget.cursorColor
+              : Colors.transparent,
+          child: child,
+        ),
+        child: _AgentMarker(
+          signal: widget.agentBlockId,
+          blockId: _node.id,
+          child: BlockRenderer(
+            node: _node,
+            onEvent: widget.onEvent,
             selection: effectiveSelection,
-            cursorColor: widget.editorFocusNode.hasPrimaryFocus
-                ? widget.cursorColor
-                : const Color(0x00000000),
-            child: child,
-          );
-        },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AgentMarker extends StatelessWidget {
+  const _AgentMarker({
+    required this.signal,
+    required this.blockId,
+    required this.child,
+  });
+
+  final ValueListenable<String?>? signal;
+  final String blockId;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final listenable = signal;
+    if (listenable == null) return child;
+    const color = Color(0xff6544c8);
+    return ValueListenableBuilder<String?>(
+      valueListenable: listenable,
+      child: child,
+      builder: (context, activeId, content) => Stack(
+        clipBehavior: Clip.none,
+        children: [
+          content!,
+          if (activeId == blockId)
+            const Positioned(
+              left: -3,
+              top: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: ColoredBox(color: color, child: SizedBox(width: 2)),
+              ),
+            ),
+          if (activeId == blockId)
+            const Positioned(
+              right: 0,
+              top: -8,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.all(Radius.circular(4)),
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    child: Text(
+                      'Agent',
+                      style: TextStyle(color: Colors.white, fontSize: 10),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

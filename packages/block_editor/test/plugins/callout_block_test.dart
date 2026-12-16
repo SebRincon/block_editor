@@ -307,4 +307,59 @@ void main() {
       expect(decoration.color, isNotNull);
     });
   });
+
+  group('CalloutBlock — caret', () {
+    testWidgets('an empty callout holding the caret still renders its body', (
+      tester,
+    ) async {
+      // Regression: the body was gated on non-empty text, so a freshly
+      // created callout had no text widget for the caret to paint into and
+      // looked dead even though focus and selection were correct.
+      final node = BlockNode(
+        id: 'c1',
+        type: BlockTypes.callout,
+        delta: TextDelta.empty(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CalloutBlock().build(
+              node,
+              const CollapsedSelection(
+                SelectionPoint(blockId: 'c1', offset: 0),
+              ),
+              (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byType(RichTextRenderer),
+        findsOneWidget,
+        reason: 'the caret needs a text widget to paint into',
+      );
+    });
+
+    testWidgets('an empty callout without the caret stays compact', (
+      tester,
+    ) async {
+      final node = BlockNode(
+        id: 'c2',
+        type: BlockTypes.callout,
+        delta: TextDelta.empty(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CalloutBlock().build(node, EditorSelection.none, (_) {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(RichTextRenderer), findsNothing);
+    });
+  });
 }

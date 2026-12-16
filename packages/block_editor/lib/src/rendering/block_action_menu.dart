@@ -112,6 +112,35 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
     widget.onDismiss();
   }
 
+  /// Copies a stable fragment link for this block (Spec 081).
+  ///
+  /// Host apps may resolve `#block-<id>` or heading slugs for navigation.
+  void _copyLinkToBlock() {
+    final node = widget.controller.document.findById(widget.blockId);
+    if (node == null) {
+      widget.onDismiss();
+      return;
+    }
+    final fragment = _blockLinkFragment(node);
+    unawaited(Clipboard.setData(ClipboardData(text: '#$fragment')));
+    widget.onDismiss();
+  }
+
+  String _blockLinkFragment(BlockNode node) {
+    if (node.type.startsWith('heading')) {
+      final text = (node.delta?.plainText ?? '').trim().toLowerCase();
+      if (text.isNotEmpty) {
+        final slug = text
+            .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
+            .replaceAll(RegExp(r'\s+'), '-')
+            .replaceAll(RegExp(r'-+'), '-')
+            .replaceAll(RegExp(r'^-|-$'), '');
+        if (slug.isNotEmpty) return slug;
+      }
+    }
+    return 'block-${node.id}';
+  }
+
   void _delete() {
     widget.controller.delete(widget.blockId);
     widget.onDismiss();
@@ -183,7 +212,7 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
 
   @override
   Widget build(BuildContext context) {
-    const mainMenuHeight = 8 * 40.0 + 8.0;
+    const mainMenuHeight = 9 * 40.0 + 8.0;
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final pos = _clampedPosition(
       context,
@@ -217,83 +246,79 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
           child: Focus(
             focusNode: _focusNode,
             onKeyEvent: _handleKey,
-            child: Material(
-              elevation: 6,
-              color: editorTheme.popover,
-              shadowColor: Colors.black.withValues(alpha: 0.20),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-                side: BorderSide(color: editorTheme.border),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ActionItem(
-                      icon: Icons.select_all,
-                      label: 'Select block',
-                      onTap: _selectBlock,
+            child: BlockEditorPopupSurface(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ActionItem(
+                    icon: Icons.select_all,
+                    label: 'Select block',
+                    onTap: _selectBlock,
+                  ),
+                  _ActionItem(
+                    icon: Icons.content_copy,
+                    label: 'Copy Markdown',
+                    onTap: _copyMarkdown,
+                  ),
+                  _ActionItem(
+                    icon: Icons.link,
+                    label: 'Copy link to block',
+                    onTap: _copyLinkToBlock,
+                  ),
+                  _ActionItem(
+                    icon: Icons.delete_outline,
+                    label: 'Delete block',
+                    isDestructive: true,
+                    onTap: _delete,
+                  ),
+                  _ActionItem(
+                    icon: Icons.copy_outlined,
+                    label: 'Duplicate block',
+                    onTap: _duplicate,
+                  ),
+                  _ActionItem(
+                    icon: Icons.transform_outlined,
+                    label: 'Turn into',
+                    trailing: Icon(
+                      Icons.chevron_right,
+                      size: 16,
+                      color: editorTheme.mutedForeground,
                     ),
-                    _ActionItem(
-                      icon: Icons.content_copy,
-                      label: 'Copy Markdown',
-                      onTap: _copyMarkdown,
+                    onTap: () => setState(() {
+                      _showAlign = false;
+                      _showTurnInto = !_showTurnInto;
+                    }),
+                  ),
+                  _ActionItem(
+                    icon: Icons.format_align_left,
+                    label: 'Align',
+                    enabled: canAlign,
+                    trailing: Icon(
+                      Icons.chevron_right,
+                      size: 16,
+                      color: editorTheme.mutedForeground,
                     ),
-                    _ActionItem(
-                      icon: Icons.delete_outline,
-                      label: 'Delete block',
-                      isDestructive: true,
-                      onTap: _delete,
-                    ),
-                    _ActionItem(
-                      icon: Icons.copy_outlined,
-                      label: 'Duplicate block',
-                      onTap: _duplicate,
-                    ),
-                    _ActionItem(
-                      icon: Icons.transform_outlined,
-                      label: 'Turn into',
-                      trailing: Icon(
-                        Icons.chevron_right,
-                        size: 16,
-                        color: editorTheme.mutedForeground,
-                      ),
-                      onTap: () => setState(() {
-                        _showAlign = false;
-                        _showTurnInto = !_showTurnInto;
-                      }),
-                    ),
-                    _ActionItem(
-                      icon: Icons.format_align_left,
-                      label: 'Align',
-                      enabled: canAlign,
-                      trailing: Icon(
-                        Icons.chevron_right,
-                        size: 16,
-                        color: editorTheme.mutedForeground,
-                      ),
-                      onTap: canAlign
-                          ? () => setState(() {
-                              _showTurnInto = false;
-                              _showAlign = !_showAlign;
-                            })
-                          : null,
-                    ),
-                    _ActionItem(
-                      icon: Icons.arrow_upward,
-                      label: 'Move up',
-                      enabled: canMoveUp,
-                      onTap: canMoveUp ? _moveUp : null,
-                    ),
-                    _ActionItem(
-                      icon: Icons.arrow_downward,
-                      label: 'Move down',
-                      enabled: canMoveDown,
-                      onTap: canMoveDown ? _moveDown : null,
-                    ),
-                  ],
-                ),
+                    onTap: canAlign
+                        ? () => setState(() {
+                            _showTurnInto = false;
+                            _showAlign = !_showAlign;
+                          })
+                        : null,
+                  ),
+                  _ActionItem(
+                    icon: Icons.arrow_upward,
+                    label: 'Move up',
+                    enabled: canMoveUp,
+                    onTap: canMoveUp ? _moveUp : null,
+                  ),
+                  _ActionItem(
+                    icon: Icons.arrow_downward,
+                    label: 'Move down',
+                    enabled: canMoveDown,
+                    onTap: canMoveDown ? _moveDown : null,
+                  ),
+                ],
               ),
             ),
           ),
@@ -306,14 +331,7 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
             ),
             top: pos.dy,
             width: _turnIntoWidth,
-            child: Material(
-              elevation: 6,
-              color: editorTheme.popover,
-              shadowColor: Colors.black.withValues(alpha: 0.20),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-                side: BorderSide(color: editorTheme.border),
-              ),
+            child: BlockEditorPopupSurface(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 300),
                 child: ListView(
@@ -343,9 +361,31 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
 
   List<Widget> _buildTurnIntoItems() {
     final items = <Widget>[];
+    final source = widget.controller.document.findById(widget.blockId);
+    final sourceType = source?.type;
+
+    // Prefer curated Spec 081 targets; fall back to plugin list filtered by
+    // canTurnInto so tables/media do not appear as invalid transforms.
+    for (final target in kTurnIntoTargets) {
+      if (sourceType != null && !canTurnInto(sourceType, target.type)) {
+        continue;
+      }
+      items.add(
+        _ActionItem(
+          icon: Icons.transform_outlined,
+          label: target.label,
+          onTap: () => _turnInto(target.type),
+        ),
+      );
+    }
+    if (items.isNotEmpty) return items;
+
     for (final plugin in BlockRegistry.instance.plugins) {
       final config = plugin.slashCommandItem();
       if (config == null) continue;
+      if (sourceType != null && !canTurnInto(sourceType, plugin.blockType)) {
+        continue;
+      }
       items.add(
         _ActionItem(
           icon: null,
@@ -367,15 +407,7 @@ class _AlignSubmenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final editorTheme = BlockEditorThemeData.fromContext(context);
-    return Material(
-      elevation: 6,
-      color: editorTheme.popover,
-      shadowColor: Colors.black.withValues(alpha: 0.20),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-        side: BorderSide(color: editorTheme.border),
-      ),
+    return BlockEditorPopupSurface(
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Column(
@@ -477,20 +509,18 @@ class _ActionItemState extends State<_ActionItem> {
         child: AnimatedContainer(
           margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-            color: widget.enabled
-                ? _hovered
-                      ? editorTheme.accent
-                      : Colors.transparent
+            borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+            color: widget.enabled && _hovered
+                ? editorTheme.primary.withValues(alpha: 0.14)
                 : Colors.transparent,
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          duration: const Duration(milliseconds: 120),
           curve: Curves.easeOutCubic,
           child: Row(
             children: [
               if (widget.icon != null)
-                Icon(widget.icon, size: 18, color: textColor)
+                Icon(widget.icon, size: 15, color: textColor)
               else if (widget.iconWidget != null)
                 widget.iconWidget!
               else

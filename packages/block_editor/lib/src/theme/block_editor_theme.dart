@@ -3,7 +3,8 @@ library;
 import 'package:flutter/material.dart' as material;
 import 'package:shadcn_flutter/shadcn_flutter.dart' as shadcn;
 
-const _selectionBlue = material.Color(0x663B82F6);
+// ~22% alpha — soft enough that multi-block washes do not crush prose.
+const _selectionBlue = material.Color(0x383B82F6);
 const _cursorBlue = material.Color(0xFF3B82F6);
 
 /// Shared theme tokens used by block_editor surfaces.
@@ -78,7 +79,7 @@ final class BlockEditorThemeData {
 
   /// Shared monospace style for fenced code, source panes, and related UI.
   ///
-  /// Prefer host [BlockSourceEditingConfig.textStyle] when provided; otherwise
+  /// Prefer host `BlockSourceEditingConfig.textStyle` when provided; otherwise
   /// resolve from this token so document mono surfaces stay consistent.
   final material.TextStyle monoStyle;
   final material.TextStyle mutedStyle;
@@ -121,10 +122,12 @@ final class BlockEditorThemeData {
           color: colors.foreground,
           backgroundColor: colors.muted,
         ),
+        // Document mono ladder default (14.5); hosts may still pass IDE 13
+        // for source mode. Fence/inline resolution uses DocumentTypographyLadder.
         monoStyle: typography.mono.copyWith(
           color: colors.foreground,
-          fontSize: 13,
-          height: 1.45,
+          fontSize: 14.5,
+          height: 1.50,
           letterSpacing: 0,
         ),
         mutedStyle: typography.textMuted.copyWith(
@@ -200,9 +203,9 @@ final class BlockEditorThemeData {
         backgroundColor: muted,
       ),
       monoStyle: (text.bodySmall ?? const material.TextStyle()).copyWith(
-        fontSize: 13,
+        fontSize: 14.5,
         fontFamily: 'monospace',
-        height: 1.45,
+        height: 1.50,
         letterSpacing: 0,
         color: foreground,
       ),
@@ -268,9 +271,9 @@ final class BlockEditorThemeData {
         backgroundColor: inlineCodeBackground,
       ),
       monoStyle: material.TextStyle(
-        fontSize: 13,
+        fontSize: 14.5,
         fontFamily: 'monospace',
-        height: 1.45,
+        height: 1.50,
         letterSpacing: 0,
         color: foreground,
       ),

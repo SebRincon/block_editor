@@ -89,48 +89,59 @@ class _LinkBlockWidget extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _handleTap(context, config),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: markdownTheme.codeBlockBackground,
-            borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-            border: Border.all(color: markdownTheme.codeBlockBorder),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.link_rounded,
-                  color: markdownTheme.linkColor,
-                  size: 18,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _displayText,
-                        style: editorTheme.smallStyle.copyWith(
-                          color: markdownTheme.linkColor,
-                          fontWeight: FontWeight.w600,
-                          decoration: TextDecoration.underline,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (_displayText != _url)
+        child: contentWidthBlockSurface(
+          preferredWidth:
+              (measureLongestLineWidth(
+                        _displayText.isEmpty ? 'link' : _displayText,
+                        editorTheme.smallStyle,
+                      ) +
+                      60)
+                  .clamp(120.0, 800.0),
+          minWidth: 120,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: markdownTheme.codeBlockBackground,
+              borderRadius: BorderRadius.circular(editorTheme.radiusMd),
+              border: Border.all(color: markdownTheme.codeBlockBorder),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.link_rounded,
+                    color: markdownTheme.linkColor,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          _url,
-                          style: editorTheme.xSmallStyle.copyWith(
-                            color: editorTheme.mutedForeground,
+                          _displayText,
+                          style: editorTheme.smallStyle.copyWith(
+                            color: markdownTheme.linkColor,
+                            fontWeight: FontWeight.w600,
+                            decoration: TextDecoration.underline,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
-                    ],
+                        if (_displayText != _url)
+                          Text(
+                            _url,
+                            style: editorTheme.xSmallStyle.copyWith(
+                              color: editorTheme.mutedForeground,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -141,15 +152,19 @@ class _LinkBlockWidget extends StatelessWidget {
   Widget _placeholder(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: markdownTheme.codeBlockBackground,
-        borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-        border: Border.all(color: markdownTheme.codeBlockBorder),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Text('No URL', style: editorTheme.smallStyle),
+    return contentWidthBlockSurface(
+      preferredWidth: 120,
+      minWidth: 100,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: markdownTheme.codeBlockBackground,
+          borderRadius: BorderRadius.circular(editorTheme.radiusMd),
+          border: Border.all(color: markdownTheme.codeBlockBorder),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Text('No URL', style: editorTheme.smallStyle),
+        ),
       ),
     );
   }

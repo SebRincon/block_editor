@@ -27,6 +27,9 @@ abstract final class EditorCommandIds {
   /// Applies or pend underline inline formatting.
   static const formatUnderline = 'blockEditor.formatUnderline';
 
+  /// Prompts for a URL and applies a link to the selection.
+  static const formatLink = 'blockEditor.formatLink';
+
   /// Clears the current selection.
   static const clearSelection = 'blockEditor.clearSelection';
 
@@ -35,6 +38,18 @@ abstract final class EditorCommandIds {
 
   /// Deletes forward from the current selection.
   static const delete = 'blockEditor.delete';
+
+  /// Deletes the previous word (Option/Ctrl+Backspace).
+  static const deleteWordBackward = 'blockEditor.deleteWordBackward';
+
+  /// Deletes the next word (Option/Ctrl+Delete).
+  static const deleteWordForward = 'blockEditor.deleteWordForward';
+
+  /// Deletes from the caret to the start of the current block (Cmd+Backspace).
+  static const deleteToLineStart = 'blockEditor.deleteToLineStart';
+
+  /// Deletes from the caret to the end of the current block (Cmd+Delete).
+  static const deleteToLineEnd = 'blockEditor.deleteToLineEnd';
 
   /// Inserts a newline or splits the current block.
   static const insertNewline = 'blockEditor.insertNewline';
@@ -112,6 +127,27 @@ abstract final class EditorCommandIds {
 
   /// Inserts the current printable key event character.
   static const insertCharacter = 'blockEditor.insertCharacter';
+
+  /// Moves the focused/selected blocks up one slot.
+  static const moveBlockUp = 'blockEditor.moveBlockUp';
+
+  /// Moves the focused/selected blocks down one slot.
+  static const moveBlockDown = 'blockEditor.moveBlockDown';
+
+  /// Duplicates the focused/selected blocks.
+  static const duplicateBlock = 'blockEditor.duplicateBlock';
+
+  /// Deletes the focused/selected blocks.
+  static const deleteBlock = 'blockEditor.deleteBlock';
+
+  /// Inserts an empty paragraph below the focused block.
+  static const insertBlockBelow = 'blockEditor.insertBlockBelow';
+
+  /// Inserts an empty paragraph above the focused block.
+  static const insertBlockAbove = 'blockEditor.insertBlockAbove';
+
+  /// Selects the focused block's whole text.
+  static const selectBlock = 'blockEditor.selectBlock';
 }
 
 /// A named editor command with metadata and executable behavior.
@@ -243,6 +279,30 @@ abstract final class EditorCommands {
       title: 'Delete',
       category: 'Editing',
       execute: _delete,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.deleteWordBackward,
+      title: 'Delete Word Backward',
+      category: 'Editing',
+      execute: _deleteWordBackward,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.deleteWordForward,
+      title: 'Delete Word Forward',
+      category: 'Editing',
+      execute: _deleteWordForward,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.deleteToLineStart,
+      title: 'Delete To Line Start',
+      category: 'Editing',
+      execute: _deleteToLineStart,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.deleteToLineEnd,
+      title: 'Delete To Line End',
+      category: 'Editing',
+      execute: _deleteToLineEnd,
     ),
     EditorCommand(
       id: EditorCommandIds.insertNewline,
@@ -383,6 +443,49 @@ abstract final class EditorCommands {
       execute: _moveLineDown,
     ),
     EditorCommand(
+      id: EditorCommandIds.moveBlockUp,
+      title: 'Move Block Up',
+      category: 'Blocks',
+      execute: _moveBlockUp,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.moveBlockDown,
+      title: 'Move Block Down',
+      category: 'Blocks',
+      execute: _moveBlockDown,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.duplicateBlock,
+      title: 'Duplicate Block',
+      category: 'Blocks',
+      execute: _duplicateBlock,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.deleteBlock,
+      title: 'Delete Block',
+      category: 'Blocks',
+      execute: _deleteBlock,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.insertBlockBelow,
+      title: 'Insert Block Below',
+      category: 'Blocks',
+      execute: _insertBlockBelow,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.insertBlockAbove,
+      title: 'Insert Block Above',
+      category: 'Blocks',
+      execute: _insertBlockAbove,
+    ),
+    EditorCommand(
+      id: EditorCommandIds.selectBlock,
+      title: 'Select Block',
+      category: 'Selection',
+      readOnly: true,
+      execute: _selectBlock,
+    ),
+    EditorCommand(
       id: EditorCommandIds.insertCharacter,
       title: 'Insert Character',
       category: 'Editing',
@@ -434,6 +537,26 @@ abstract final class EditorCommands {
 
   static EditorCommandResult _delete(EditorCommandContext context) {
     context.operations.delete();
+    return _handled;
+  }
+
+  static EditorCommandResult _deleteWordBackward(EditorCommandContext context) {
+    context.operations.deleteWordBackward();
+    return _handled;
+  }
+
+  static EditorCommandResult _deleteWordForward(EditorCommandContext context) {
+    context.operations.deleteWordForward();
+    return _handled;
+  }
+
+  static EditorCommandResult _deleteToLineStart(EditorCommandContext context) {
+    context.operations.deleteToLineStart();
+    return _handled;
+  }
+
+  static EditorCommandResult _deleteToLineEnd(EditorCommandContext context) {
+    context.operations.deleteToLineEnd();
     return _handled;
   }
 
@@ -569,6 +692,51 @@ abstract final class EditorCommands {
 
   static EditorCommandResult _moveLineDown(EditorCommandContext context) {
     context.operations.moveLineDown();
+    return _handled;
+  }
+
+  static EditorCommandResult _moveBlockUp(EditorCommandContext context) {
+    return context.operations.moveFocusedOrSelectedBlocks(direction: -1)
+        ? _handled
+        : const EditorCommandResult.ignored();
+  }
+
+  static EditorCommandResult _moveBlockDown(EditorCommandContext context) {
+    return context.operations.moveFocusedOrSelectedBlocks(direction: 1)
+        ? _handled
+        : const EditorCommandResult.ignored();
+  }
+
+  static EditorCommandResult _duplicateBlock(EditorCommandContext context) {
+    return context.operations.duplicateFocusedOrSelectedBlocks()
+        ? _handled
+        : const EditorCommandResult.ignored();
+  }
+
+  static EditorCommandResult _deleteBlock(EditorCommandContext context) {
+    return context.operations.deleteFocusedOrSelectedBlocks()
+        ? _handled
+        : const EditorCommandResult.ignored();
+  }
+
+  static EditorCommandResult _insertBlockBelow(EditorCommandContext context) {
+    return context.operations.insertBlockAround(below: true)
+        ? _handled
+        : const EditorCommandResult.ignored();
+  }
+
+  static EditorCommandResult _insertBlockAbove(EditorCommandContext context) {
+    return context.operations.insertBlockAround(below: false)
+        ? _handled
+        : const EditorCommandResult.ignored();
+  }
+
+  static EditorCommandResult _selectBlock(EditorCommandContext context) {
+    final selection = context.controller.selection;
+    if (selection is! CollapsedSelection) {
+      return const EditorCommandResult.ignored();
+    }
+    context.operations.selectBlockContents(selection.point.blockId);
     return _handled;
   }
 

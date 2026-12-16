@@ -3,15 +3,16 @@ library;
 import 'package:block_editor/block_editor.dart';
 import 'package:flutter/material.dart';
 
-/// Paints a stable highlight rectangle over a fully selected block.
+/// Paints a stable highlight rectangle for a fully selected block.
 ///
 /// Used by [BlockSelectionOverlay] when isCovered is true. Blocks that
 /// are only partially covered — the start and end blocks of an
 /// [ExpandedSelection] with inline-selectable content — are highlighted
 /// inline by [RichTextRenderer] and do not use this painter.
 ///
-/// The fill is painted as a **foreground** layer so opaque surfaces
-/// (code fences, tables, media chrome) still show the selection wash.
+/// When `paintOverContent` is false (prose), the fill is a **background**
+/// layer so glyphs stay crisp. When true (code/table/media), it is a
+/// **foreground** layer so opaque surfaces still show the wash.
 class SelectionHighlightPainter extends CustomPainter {
   /// Creates a [SelectionHighlightPainter] with the given [color].
   const SelectionHighlightPainter({
@@ -37,8 +38,8 @@ class SelectionHighlightPainter extends CustomPainter {
   }
 }
 
-/// Wraps a block widget and paints a full-width selection highlight over
-/// it when the block is fully covered by the current selection.
+/// Wraps a block widget and paints a full-width selection highlight when
+/// the block is fully covered by the current selection.
 ///
 /// [isCovered] must be computed by the parent from the current
 /// [EditorSelection] and the flattened document order. [BlockSelectionOverlay]
@@ -57,13 +58,17 @@ class BlockSelectionOverlay extends StatelessWidget {
   ///
   /// [isCovered] is true when this block should receive a full-block wash.
   ///
-  /// [highlightColor] defaults to a semi-transparent blue consistent with
-  /// the inline highlight color used by [RichTextRenderer].
+  /// [highlightColor] defaults to a soft semi-transparent blue; hosts should
+  /// pass [blockEditorSelectionFill] so opaque IDE colors stay readable.
+  ///
+  /// `paintOverContent` — false (default) paints **behind** text (prose);
+  /// true paints **over** the child (opaque structural chrome).
   const BlockSelectionOverlay({
     super.key,
     required this.child,
     required this.isCovered,
-    this.highlightColor = const Color(0x663B82F6),
+    this.highlightColor = const Color(0x383B82F6),
+    this.paintOverContent = false,
   });
 
   /// The block widget to wrap.
@@ -75,14 +80,19 @@ class BlockSelectionOverlay extends StatelessWidget {
   /// The color of the full-width highlight rectangle.
   final Color highlightColor;
 
+  /// When true, paint the wash above [child] (code/table/media). When false,
+  /// paint under [child] so prose glyphs are not tinted/underexposed.
+  final bool paintOverContent;
+
   @override
   Widget build(BuildContext context) {
-    // Foreground so the wash sits above opaque code/table/media surfaces.
+    final painter = SelectionHighlightPainter(
+      color: highlightColor,
+      isCovered: isCovered,
+    );
     return CustomPaint(
-      foregroundPainter: SelectionHighlightPainter(
-        color: highlightColor,
-        isCovered: isCovered,
-      ),
+      painter: paintOverContent ? null : painter,
+      foregroundPainter: paintOverContent ? painter : null,
       child: child,
     );
   }

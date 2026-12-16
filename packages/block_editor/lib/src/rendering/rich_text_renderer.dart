@@ -5,23 +5,44 @@ import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
 
-/// Ensures a selection fill leaves glyphs readable when used as a span
-/// background (opaque host colors from code editors are capped).
-Color blockEditorSelectionFill(Color color, {double opaqueCap = 0.38}) {
-  if (color.a > 0 && color.a < 1.0) return color;
+/// Ensures a selection fill leaves glyphs readable.
+///
+/// Host themes often supply **opaque** code-editor selection colors
+/// (e.g. VS Code `#264F78`). Full-block washes also paint over text for
+/// intermediate multi-block spans — high alpha turns prose “underblown”.
+/// Cap every fill to [opaqueCap] (default ~22%) so light glyphs stay legible
+/// on dark surfaces while the wash remains visible.
+Color blockEditorSelectionFill(Color color, {double opaqueCap = 0.22}) {
+  if (color.a <= 0) return color.withValues(alpha: opaqueCap);
+  if (color.a <= opaqueCap) return color;
   return color.withValues(alpha: opaqueCap);
 }
 
-/// Converts a [TextDelta] into an inline-styled [Text.rich] widget.
+/// Converts a [TextDelta] into an inline-styled `Text.rich` widget.
 ///
-/// When [CursorColorScope] is present and [selection] is a [CollapsedSelection]
-/// for [blockId], a solid caret is painted over the same [Text.rich] widget
+/// When `CursorColorScope` is present and [selection] is a [CollapsedSelection]
+/// for [blockId], a solid caret is painted over the same `Text.rich` widget
 /// that renders the text. Caret **height follows the block base style**
 /// (paragraph, H2, H3, …) so it aligns with that line’s metrics, without
 /// jumping for inline styles (bold/code) inside the same block.
 ///
 /// Markdown links and wiki links are tappable when the host supplies
 /// [BlockEditorScope.onInlineLinkActivated].
+/// Built spans for an unchanged delta — see `_buildSpans` cache notes.
+final Expando<_CachedSpans> _spanCacheByDelta = Expando<_CachedSpans>();
+
+class _CachedSpans {
+  _CachedSpans({
+    required this.baseStyle,
+    required this.markdownTheme,
+    required this.spans,
+  });
+
+  final TextStyle baseStyle;
+  final MarkdownDocumentThemeData markdownTheme;
+  final List<TextSpan> spans;
+}
+
 class RichTextRenderer extends StatefulWidget {
   /// Creates a [RichTextRenderer] for [delta].
   const RichTextRenderer({
@@ -97,9 +118,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     return _linkRecognizers.putIfAbsent(key, () {
       return TapGestureRecognizer()
         ..onTap = () {
-          final cb = BlockEditorScope.maybeOf(
-            context,
-          )?.onInlineLinkActivated;
+          final cb = BlockEditorScope.maybeOf(context)?.onInlineLinkActivated;
           if (cb == null) return;
           if (wiki != null && wiki.isNotEmpty) {
             cb(
@@ -197,6 +216,20 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     );
   }
 
+  /// True when [delta]'s spans depend only on the markdown theme + base
+  /// style: no variables (scope map), no tags (editor theme color), no links
+  /// (recognizers are owned by this State and die with it).
+  static bool _deltaIsCacheSafe(TextDelta delta) {
+    for (final op in delta.ops) {
+      if (op is! TextOp) return false;
+      final link = op.attributes.link;
+      final wiki = op.attributes.wikiLink;
+      if (link != null && link.trim().isNotEmpty) return false;
+      if (wiki != null && wiki.trim().isNotEmpty) return false;
+    }
+    return true;
+  }
+
   List<TextSpan> _buildSpans(
     Map<String, String> variables,
     BlockEditorThemeData editorTheme,
@@ -207,8 +240,27 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     var offset = 0;
 
     final selRange = _resolvedSelectionRange();
+
+    // Remounting an unchanged block (scroll away and back, click-jump
+    // landings) must not re-run the span pipeline — that cost is what makes
+    // mounting a viewport of rows expensive. Keyed on the delta OBJECT:
+    // edits produce a new TextDelta, so entries invalidate naturally and are
+    // garbage-collected with their delta.
+    final cacheable =
+        selRange == null &&
+        widget.composingRange == null &&
+        _deltaIsCacheSafe(widget.delta);
+    if (cacheable) {
+      final cached = _spanCacheByDelta[widget.delta];
+      if (cached != null &&
+          cached.baseStyle == baseStyle &&
+          identical(cached.markdownTheme, markdownTheme)) {
+        return cached.spans;
+      }
+    }
+    final scopeSelection = BlockEditorScope.maybeOf(context)?.selectionColor;
     final activeSelectionColor = blockEditorSelectionFill(
-      widget.selectionColor ?? editorTheme.selection,
+      widget.selectionColor ?? scopeSelection ?? editorTheme.selection,
     );
 
     for (final op in widget.delta.ops) {
@@ -292,6 +344,13 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       }
       offset = opEnd;
     }
+    if (cacheable) {
+      _spanCacheByDelta[widget.delta] = _CachedSpans(
+        baseStyle: baseStyle,
+        markdownTheme: markdownTheme,
+        spans: spans,
+      );
+    }
     return spans;
   }
 
@@ -355,9 +414,10 @@ class _RichTextRendererState extends State<RichTextRenderer> {
         attributes: op.attributes,
       );
       var style = _spanStyle(selected, markdownTheme, baseStyle);
+      final scopeSel = BlockEditorScope.maybeOf(context)?.selectionColor;
       style = style.copyWith(
         backgroundColor: blockEditorSelectionFill(
-          widget.selectionColor ?? editorTheme.selection,
+          widget.selectionColor ?? scopeSel ?? editorTheme.selection,
         ),
       );
       result.add(
@@ -708,12 +768,7 @@ class _InlineCursorPainter extends CustomPainter {
     final caretOffset = painter.getOffsetForCaret(position, caretPrototype);
 
     canvas.drawRect(
-      Rect.fromLTWH(
-        caretOffset.dx,
-        caretOffset.dy,
-        cursorWidth,
-        cursorHeight,
-      ),
+      Rect.fromLTWH(caretOffset.dx, caretOffset.dy, cursorWidth, cursorHeight),
       Paint()
         ..color = cursorColor
         ..style = PaintingStyle.fill,

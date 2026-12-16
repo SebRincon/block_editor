@@ -159,6 +159,63 @@ final class TableRowResizedEvent extends BlockEvent {
   final double height;
 }
 
+/// Emitted when the user reorders a Markdown table body row (Spec 081).
+final class TableRowMovedEvent extends BlockEvent {
+  /// Creates a [TableRowMovedEvent] for the table identified by [blockId].
+  const TableRowMovedEvent({
+    required super.blockId,
+    required this.fromIndex,
+    required this.toIndex,
+  });
+
+  /// The body row index being moved.
+  final int fromIndex;
+
+  /// The destination body row index after the move.
+  final int toIndex;
+}
+
+/// Emitted when the user reorders a Markdown table column (Spec 081).
+final class TableColumnMovedEvent extends BlockEvent {
+  /// Creates a [TableColumnMovedEvent] for the table identified by [blockId].
+  const TableColumnMovedEvent({
+    required super.blockId,
+    required this.fromIndex,
+    required this.toIndex,
+  });
+
+  /// The column index being moved.
+  final int fromIndex;
+
+  /// The destination column index after the move.
+  final int toIndex;
+}
+
+/// Requests an empty child block inside the toggle identified by `blockId`.
+///
+/// Toggle bodies are real child blocks; this asks the editor to create the
+/// first one (or another) and put the caret in it.
+final class ToggleChildInsertRequestedEvent extends BlockEvent {
+  /// Creates a [ToggleChildInsertRequestedEvent].
+  const ToggleChildInsertRequestedEvent({required super.blockId});
+}
+
+/// Emitted when a toggle block summary/body changes (Spec 081).
+final class ToggleContentChangedEvent extends BlockEvent {
+  /// Creates a [ToggleContentChangedEvent].
+  const ToggleContentChangedEvent({
+    required super.blockId,
+    required this.summary,
+    required this.body,
+  });
+
+  /// Summary / title line.
+  final String summary;
+
+  /// Collapsed body markdown text.
+  final String body;
+}
+
 /// Emitted when an editable fenced-code block changes.
 final class CodeBlockChangedEvent extends BlockEvent {
   /// Creates a [CodeBlockChangedEvent] for the code block identified by
@@ -224,7 +281,22 @@ final class CalloutVariantChangedEvent extends BlockEvent {
 
 /// Emitted when the user drags a block to a new position.
 ///
-/// [newIndex] is the target index in the root block list after the move.
+/// `newIndex` is the target index in the root block list after the move.
+/// Emitted when a dragged block is dropped before [targetBlockId].
+///
+/// Identifies both ends by id, so a block can be moved at any depth —
+/// including into or out of a container such as a toggle.
+final class BlockMovedBeforeEvent extends BlockEvent {
+  /// Creates a [BlockMovedBeforeEvent].
+  const BlockMovedBeforeEvent({
+    required super.blockId,
+    required this.targetBlockId,
+  });
+
+  /// The block the dragged block should land in front of.
+  final String targetBlockId;
+}
+
 final class BlockReorderedEvent extends BlockEvent {
   /// Creates a [BlockReorderedEvent] for the block identified by [blockId].
   const BlockReorderedEvent({required super.blockId, required this.newIndex});

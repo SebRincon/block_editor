@@ -26,6 +26,12 @@ abstract final class BlockTypes {
   static const String divider = 'divider';
   static const String table = 'table';
 
+  /// Collapsible section (Spec 081) — encodes as HTML `<details>`.
+  static const String toggle = 'toggle';
+
+  /// Auto-generated table of contents (Spec 081).
+  static const String toc = 'toc';
+
   static const String image = 'image';
   static const String video = 'video';
   static const String youtube = 'youtube';

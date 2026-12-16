@@ -100,52 +100,62 @@ class _FileBlockWidget extends StatelessWidget {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: markdownTheme.codeBlockBackground,
-        border: Border.all(color: markdownTheme.codeBlockBorder),
-        borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Row(
-          children: [
-            Icon(
-              Icons.insert_drive_file_outlined,
-              color: editorTheme.mutedForeground,
-              size: 22,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _filename,
-                    style: editorTheme.smallStyle.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if (_size.isNotEmpty)
+    final labelWidth = measureLongestLineWidth(
+      _filename.isEmpty ? 'file' : _filename,
+      editorTheme.smallStyle.copyWith(fontWeight: FontWeight.w600),
+    );
+    final preferred = (labelWidth + 120).clamp(140.0, 800.0);
+    return contentWidthBlockSurface(
+      preferredWidth: preferred,
+      minWidth: 140,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: markdownTheme.codeBlockBackground,
+          border: Border.all(color: markdownTheme.codeBlockBorder),
+          borderRadius: BorderRadius.circular(editorTheme.radiusMd),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.insert_drive_file_outlined,
+                color: editorTheme.mutedForeground,
+                size: 22,
+              ),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
-                      _size,
-                      style: editorTheme.xSmallStyle,
+                      _filename,
+                      style: editorTheme.smallStyle.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
-                ],
+                    if (_size.isNotEmpty)
+                      Text(
+                        _size,
+                        style: editorTheme.xSmallStyle,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
               ),
-            ),
-            _FileIconButton(
-              icon: Icons.download_rounded,
-              onTap: () => _handleDownload(context, config),
-            ),
-            _FileIconButton(
-              icon: Icons.open_in_new_rounded,
-              onTap: () => _handleOpen(context, config),
-            ),
-          ],
+              _FileIconButton(
+                icon: Icons.download_rounded,
+                onTap: () => _handleDownload(context, config),
+              ),
+              _FileIconButton(
+                icon: Icons.open_in_new_rounded,
+                onTap: () => _handleOpen(context, config),
+              ),
+            ],
+          ),
         ),
       ),
     );

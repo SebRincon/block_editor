@@ -23,6 +23,7 @@ class BlockEditorScope extends InheritedWidget {
   const BlockEditorScope({
     super.key,
     required super.child,
+    this.controller,
     this.variables = const {},
     this.readOnly = false,
     this.cursorColor,
@@ -37,7 +38,19 @@ class BlockEditorScope extends InheritedWidget {
     this.calloutConfig,
     this.linkConfig,
     this.sourceEditingConfig,
+    this.nestedBlockBuilder,
   });
+
+  /// Renders a nested child block with the editor's full chrome.
+  ///
+  /// Container blocks (toggles) call this instead of building a bare
+  /// [BlockRenderer], so children get the same caret, selection, drag handle
+  /// and action menu as root blocks. Null outside a [BlockEditorWidget],
+  /// where containers fall back to a plain renderer.
+  final Widget Function(BlockNode node, int number)? nestedBlockBuilder;
+
+  /// Optional host controller (TOC heading scan, Spec 081).
+  final BlockController? controller;
 
   /// The variable resolution map for inline variable embeds.
   ///
@@ -92,7 +105,8 @@ class BlockEditorScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(BlockEditorScope oldWidget) {
-    return variables != oldWidget.variables ||
+    return controller != oldWidget.controller ||
+        variables != oldWidget.variables ||
         readOnly != oldWidget.readOnly ||
         cursorColor != oldWidget.cursorColor ||
         selectionColor != oldWidget.selectionColor ||

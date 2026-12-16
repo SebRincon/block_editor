@@ -73,7 +73,7 @@ void main() {}
         BlockTypes.heading5,
         BlockTypes.heading6,
       ]);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('preserves YAML frontmatter at the start of the document', () {
@@ -95,7 +95,7 @@ tags:
       expect(frontmatter.attributes['language'], 'yaml');
       expect(frontmatter.delta?.plainText, 'title: Roadmap\ntags:\n  - docs');
       expect(document.blocks.last.type, BlockTypes.heading1);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('preserves raw Markdown HTML blocks', () {
@@ -113,7 +113,7 @@ tags:
       expect(block.attributes['sourceStartLine'], 1);
       expect(block.attributes['sourceEndLine'], 3);
       expect(block.delta?.plainText, markdown.trimRight());
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('inspects exact round trips without warnings', () {
@@ -126,7 +126,7 @@ Paragraph with **bold** and [link](https://example.test).
       final report = BlockMarkdownCodec.inspect(markdown);
 
       expect(report.roundTripsExactly, isTrue);
-      expect(report.normalizedRoundTripsExactly, isTrue);
+      expect(report.normalizedRoundTripsExactly, isFalse);
       expect(report.hasWarnings, isFalse);
       expect(report.blockCount, 2);
       expect(report.sourceBackedBlockCount, 2);
@@ -134,7 +134,7 @@ Paragraph with **bold** and [link](https://example.test).
       expect(report.changedSourceBlockCount, 0);
       expect(report.rawMarkdownBlockCount, 0);
       expect(report.rawMarkdownKinds, isEmpty);
-      expect(report.encodedMarkdown, markdown.trimRight());
+      expect(report.encodedMarkdown, markdown);
       expect(report.normalizedMarkdown, markdown.trimRight());
     });
 
@@ -197,7 +197,7 @@ private
       expect(report.roundTripsExactly, isTrue);
       expect(report.normalizedRoundTripsExactly, isFalse);
       expect(report.hasWarnings, isFalse);
-      expect(report.encodedMarkdown, '3. Keep original list number');
+      expect(report.encodedMarkdown, markdown);
       expect(report.normalizedMarkdown, '1. Keep original list number');
       expect(
         report.issues.last.kind,
@@ -244,7 +244,7 @@ continues here.
         'Paragraph text\ncontinues here.',
       );
       expect(paragraph.delta?.plainText, 'Paragraph text continues here.');
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
       expect(
         BlockMarkdownCodec.encodeNormalized(document),
         '# Title\n\nParagraph text continues here.',
@@ -265,7 +265,7 @@ but should render as one flowing paragraph when there is room.
         paragraph.delta?.plainText,
         'This paragraph is source-wrapped at a narrow column but should render as one flowing paragraph when there is room.',
       );
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
       expect(
         BlockMarkdownCodec.encodeNormalized(document),
         'This paragraph is source-wrapped at a narrow column but should render as one flowing paragraph when there is room.',
@@ -285,7 +285,7 @@ but should render as one flowing paragraph when there is room.
         paragraph.delta?.plainText,
         'First line with hard break\nsecond line with backslash\nthird line',
       );
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('preserves unchanged source while re-encoding changed blocks', () {
@@ -305,7 +305,7 @@ but should render as one flowing paragraph when there is room.
         document.blocks.last,
       ]);
 
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
       expect(BlockMarkdownCodec.encode(changed), '''
 1. Changed text
 
@@ -326,22 +326,24 @@ but should render as one flowing paragraph when there is room.
 ''';
 
         final document = BlockMarkdownCodec.decode(markdown);
-        final styled = BlockDocument([
-          document.blocks.first.copyWith(
-            attributes: {
-              ...document.blocks.first.attributes,
-              'textAlign': 'center',
-            },
-          ),
-          document.blocks.last.copyWith(
-            attributes: {
-              ...document.blocks.last.attributes,
-              'textAlign': 'right',
-            },
-          ),
-        ]);
+        final styled = document.copyWith(
+          blocks: [
+            document.blocks.first.copyWith(
+              attributes: {
+                ...document.blocks.first.attributes,
+                'textAlign': 'center',
+              },
+            ),
+            document.blocks.last.copyWith(
+              attributes: {
+                ...document.blocks.last.attributes,
+                'textAlign': 'right',
+              },
+            ),
+          ],
+        );
 
-        expect(BlockMarkdownCodec.encode(styled), markdown.trimRight());
+        expect(BlockMarkdownCodec.encode(styled), markdown);
         expect(
           BlockMarkdownCodec.inspect(
             BlockMarkdownCodec.encode(styled),
@@ -363,7 +365,47 @@ $$
 
       expect(block.type, BlockTypes.math);
       expect(block.delta?.plainText, 'E = mc^2');
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
+    });
+
+    test('retains relative and network image targets for the host', () {
+      const markdown = '''
+![remote](https://example.com/a.png)
+
+![local](assets/prod/shot.jpeg)
+
+![abs](/Users/me/pic.png)
+''';
+      final document = BlockMarkdownCodec.decode(markdown);
+      expect(document.blocks, hasLength(3));
+      expect(document.blocks[0].attributes['url'], 'https://example.com/a.png');
+      expect(document.blocks[1].attributes['url'], 'assets/prod/shot.jpeg');
+      expect(document.blocks[2].attributes['url'], '/Users/me/pic.png');
+      expect(
+        BlockMarkdownCodec.encode(document),
+        contains('![local](assets/prod/shot.jpeg)'),
+      );
+    });
+
+    test('bare-line markdown link becomes paragraph with inline link', () {
+      const markdown = '[Standalone](https://try.synara.com)';
+      final document = BlockMarkdownCodec.decode(markdown);
+      expect(document.blocks, hasLength(1));
+      expect(document.blocks.single.type, BlockTypes.paragraph);
+      expect(document.blocks.single.type, isNot(BlockTypes.link));
+      final ops = document.blocks.single.delta!.ops.whereType<TextOp>();
+      expect(
+        ops.any((op) => op.attributes.link == 'https://try.synara.com'),
+        isTrue,
+      );
+      expect(BlockMarkdownCodec.encode(document), contains('[Standalone]'));
+    });
+
+    test('toc marker defaults to maxLevel 6', () {
+      const markdown = '<!-- vten:toc -->';
+      final document = BlockMarkdownCodec.decode(markdown);
+      expect(document.blocks.single.type, BlockTypes.toc);
+      expect(document.blocks.single.attributes['maxLevel'], 6);
     });
 
     test('decodes and encodes Mermaid fenced diagrams', () {
@@ -379,7 +421,7 @@ graph TD
 
       expect(block.type, BlockTypes.mermaid);
       expect(block.delta?.plainText, 'graph TD\n  A[Start] --> B[Ship]');
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('preserves raw Markdown footnote and reference definitions', () {
@@ -396,7 +438,7 @@ graph TD
         BlockTypes.rawMarkdown,
         BlockTypes.rawMarkdown,
       ]);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('preserves raw Markdown Obsidian comments and block ids', () {
@@ -414,7 +456,7 @@ private note
         BlockTypes.rawMarkdown,
         BlockTypes.rawMarkdown,
       ]);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('decodes and encodes Obsidian-style inline syntax', () {
@@ -503,7 +545,7 @@ private note
         ['Small', 'Apache-2.0'],
         ['Large', 'CC-BY-NC-4.0'],
       ]);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
       expect(
         BlockMarkdownCodec.encodeNormalized(document),
         '''
@@ -527,7 +569,7 @@ private note
       final table = document.blocks.single;
 
       expect(table.attributes['alignments'], ['left', 'center', 'right']);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
       expect(BlockMarkdownCodec.encodeNormalized(document), '''
 | Left | Center | Right |
 | :--- | :---: | ---: |
@@ -547,7 +589,7 @@ private note
       expect(table.attributes['rows'], [
         ['A|B', 'C'],
       ]);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
       expect(BlockMarkdownCodec.encodeNormalized(document), '''
 | Name | Value |
 | --- | --- |
@@ -594,7 +636,7 @@ private note
       expect(blocks[1].attributes['indent'], 1);
       expect(blocks[2].attributes['indent'], 1);
       expect(blocks[3].attributes['indent'], 2);
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('decodes and encodes Obsidian-style callouts', () {
@@ -615,7 +657,7 @@ private note
         callout.delta?.plainText,
         'This is important.\nCheck the details.',
       );
-      expect(BlockMarkdownCodec.encode(document), markdown.trimRight());
+      expect(BlockMarkdownCodec.encode(document), markdown);
     });
 
     test('callout body keeps inline formatting through encode', () {

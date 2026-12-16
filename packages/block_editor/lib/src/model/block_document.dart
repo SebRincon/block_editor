@@ -6,7 +6,18 @@ import 'block_node.dart';
 
 @immutable
 final class BlockDocument {
-  const BlockDocument(this.blocks);
+  const BlockDocument(
+    this.blocks, {
+    this.leadingWhitespace = '',
+    this.trailingWhitespace = '',
+    this.lineEnding = '\n',
+  });
+
+  /// Document boundaries belong to the file, even if the first or last
+  /// block moves. Original inter-block gaps remain on their source blocks.
+  final String leadingWhitespace;
+  final String trailingWhitespace;
+  final String lineEnding;
 
   factory BlockDocument.empty() {
     return BlockDocument([BlockNode(type: 'paragraph')]);
@@ -16,6 +27,9 @@ final class BlockDocument {
     final list = json['blocks'] as List<dynamic>;
     return BlockDocument(
       list.map((e) => BlockNode.fromJson(e as Map<String, dynamic>)).toList(),
+      leadingWhitespace: json['leadingWhitespace'] as String? ?? '',
+      trailingWhitespace: json['trailingWhitespace'] as String? ?? '',
+      lineEnding: json['lineEnding'] as String? ?? '\n',
     );
   }
 
@@ -49,17 +63,32 @@ final class BlockDocument {
   }
 
   BlockDocument copyWith({List<BlockNode>? blocks}) {
-    return BlockDocument(blocks ?? List.of(this.blocks));
+    return BlockDocument(
+      blocks ?? this.blocks,
+      leadingWhitespace: leadingWhitespace,
+      trailingWhitespace: trailingWhitespace,
+      lineEnding: lineEnding,
+    );
   }
 
   Map<String, dynamic> toJson() {
-    return {'blocks': blocks.map((b) => b.toJson()).toList()};
+    return {
+      'blocks': blocks.map((b) => b.toJson()).toList(),
+      if (leadingWhitespace.isNotEmpty) 'leadingWhitespace': leadingWhitespace,
+      if (trailingWhitespace.isNotEmpty)
+        'trailingWhitespace': trailingWhitespace,
+      if (lineEnding != '\n') 'lineEnding': lineEnding,
+    };
   }
 
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
-    if (other is! BlockDocument || other.blocks.length != blocks.length) {
+    if (other is! BlockDocument ||
+        other.blocks.length != blocks.length ||
+        other.leadingWhitespace != leadingWhitespace ||
+        other.trailingWhitespace != trailingWhitespace ||
+        other.lineEnding != lineEnding) {
       return false;
     }
     for (var i = 0; i < blocks.length; i++) {
@@ -69,7 +98,12 @@ final class BlockDocument {
   }
 
   @override
-  int get hashCode => Object.hashAll(blocks);
+  int get hashCode => Object.hash(
+    Object.hashAll(blocks),
+    leadingWhitespace,
+    trailingWhitespace,
+    lineEnding,
+  );
 
   @override
   String toString() => 'BlockDocument(${blocks.length} blocks)';

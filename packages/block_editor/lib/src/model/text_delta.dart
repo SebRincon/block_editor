@@ -12,7 +12,7 @@ final class TextDelta {
   TextDelta.empty() : ops = const [];
 
   TextDelta.fromPlainText(String text)
-    : ops = text.isEmpty ? const [] : [TextOp(text)];
+    : ops = text.isEmpty ? const [] : List.unmodifiable([TextOp(text)]);
 
   factory TextDelta.fromJson(List<dynamic> json) {
     final ops = json

@@ -15,7 +15,7 @@ final class CodeBlockConfig {
     this.fontFamily,
     this.fontFamilyFallback,
     this.fontSize,
-    this.showLineNumbers = true,
+    this.showLineNumbers = false,
     this.showLanguageSelector = true,
     this.tabSize = 2,
   });
@@ -28,7 +28,7 @@ final class CodeBlockConfig {
   /// Preferred font family for code text.
   ///
   /// When null, the block resolves mono from host
-  /// [BlockSourceEditingConfig.textStyle] or [BlockEditorThemeData.monoStyle].
+  /// `BlockSourceEditingConfig.textStyle` or `BlockEditorThemeData.monoStyle`.
   final String? fontFamily;
 
   /// Fallback font families used when [fontFamily] is unavailable.
@@ -62,8 +62,9 @@ final class CodeBlockConfig {
   }) {
     return CodeBlockConfig(
       theme: theme == _sentinel ? this.theme : theme as String?,
-      fontFamily:
-          fontFamily == _sentinel ? this.fontFamily : fontFamily as String?,
+      fontFamily: fontFamily == _sentinel
+          ? this.fontFamily
+          : fontFamily as String?,
       fontFamilyFallback: fontFamilyFallback == _sentinel
           ? this.fontFamilyFallback
           : fontFamilyFallback as List<String>?,

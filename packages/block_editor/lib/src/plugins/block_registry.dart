@@ -51,6 +51,8 @@ final class BlockRegistry {
     RawMarkdownBlock(),
     CalloutBlock(),
     LinkBlock(),
+    ToggleBlock(),
+    TocBlock(),
   ];
 
   /// Registers [plugin] for its declared [BlockPlugin.blockType].

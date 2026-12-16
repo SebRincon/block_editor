@@ -1,6 +1,7 @@
 library;
 
 import 'package:flutter/material.dart' as material;
+import 'package:meta/meta.dart';
 
 import 'block_editor_theme.dart';
 
@@ -11,6 +12,55 @@ enum MarkdownDocumentDensity {
 
   /// Tighter document rhythm for reading dense Markdown notes.
   compact,
+}
+
+/// Normative size ladder for document prose vs mono (Spec 080).
+///
+/// Body stays note-readable; fence/inline mono share one slightly smaller
+/// size so code does not dominate prose. IDE source density (13/1.45) is
+/// intentionally separate (source mode / code tabs only).
+@immutable
+final class DocumentTypographyLadder {
+  /// Creates a ladder snapshot.
+  const DocumentTypographyLadder({
+    required this.bodySize,
+    required this.bodyHeight,
+    required this.monoSize,
+    required this.monoHeight,
+    required this.inlineCodeSize,
+  });
+
+  /// Comfortable product defaults (body 16, mono 14.5).
+  static const comfortable = DocumentTypographyLadder(
+    bodySize: 16,
+    bodyHeight: 1.58,
+    monoSize: 14.5,
+    monoHeight: 1.50,
+    inlineCodeSize: 14.5,
+  );
+
+  /// Tighter reading density.
+  static const compact = DocumentTypographyLadder(
+    bodySize: 15,
+    bodyHeight: 1.45,
+    monoSize: 13.5,
+    monoHeight: 1.40,
+    inlineCodeSize: 13.5,
+  );
+
+  /// Resolves the ladder for [density].
+  static DocumentTypographyLadder forDensity(MarkdownDocumentDensity density) {
+    return switch (density) {
+      MarkdownDocumentDensity.comfortable => comfortable,
+      MarkdownDocumentDensity.compact => compact,
+    };
+  }
+
+  final double bodySize;
+  final double bodyHeight;
+  final double monoSize;
+  final double monoHeight;
+  final double inlineCodeSize;
 }
 
 /// Horizontal placement of the Markdown document inside its host viewport.
@@ -66,6 +116,9 @@ final class MarkdownDocumentThemeData {
     required this.tableCellStyle,
     required this.tableHeaderStyle,
     required this.tableActiveCellBackground,
+    this.tableHoverCellBackground = const material.Color(0x0d808080),
+    this.tableBandBackground = const material.Color(0x15808080),
+    this.tableFocusRing = const material.Color(0xff477dda),
     required this.codeBlockBackground,
     required this.codeBlockBorder,
     required this.codeBlockForeground,
@@ -116,6 +169,15 @@ final class MarkdownDocumentThemeData {
   final material.TextStyle tableCellStyle;
   final material.TextStyle tableHeaderStyle;
   final material.Color tableActiveCellBackground;
+
+  /// Soft wash on cell pointer-hover (Notion-like).
+  final material.Color tableHoverCellBackground;
+
+  /// Cross-highlight for the active row/column band.
+  final material.Color tableBandBackground;
+
+  /// Focus ring around the active/editing cell.
+  final material.Color tableFocusRing;
   final material.Color codeBlockBackground;
   final material.Color codeBlockBorder;
   final material.Color codeBlockForeground;
@@ -135,54 +197,77 @@ final class MarkdownDocumentThemeData {
     return MarkdownDocumentThemeData.defaults(context);
   }
 
-  /// Resolves the default Markdown document tokens from the shared editor theme.
-  factory MarkdownDocumentThemeData.defaults(material.BuildContext context) {
+  /// Resolves density-aware Markdown document tokens from the shared editor theme.
+  ///
+  /// [density] selects type ladder, page padding, block spacing, and the
+  /// centered note-column max width (compact ≈ 720, comfortable ≈ 1248).
+  factory MarkdownDocumentThemeData.defaults(
+    material.BuildContext context, {
+    MarkdownDocumentDensity density = MarkdownDocumentDensity.comfortable,
+  }) {
     final editor = BlockEditorThemeData.fromContext(context);
     final inherited = material.DefaultTextStyle.of(context).style;
     final foreground = editor.foreground;
     final mutedForeground = editor.mutedForeground;
     final bodyFamily = inherited.fontFamily;
+    final isCompact = density == MarkdownDocumentDensity.compact;
     // Prefer shadcn mono / inlineCode tokens so document mono matches the host
     // IDE (GeistMono in vten). Never hardcode unregistered families like
     // 'JetBrainsMono' (missing space) or product-default Cascadia.
     final monoBase = editor.monoStyle;
-    final codeFamily = monoBase.fontFamily ??
-        editor.inlineCodeStyle.fontFamily ??
-        'monospace';
-    final codeFamilyFallback = monoBase.fontFamilyFallback ??
+    final codeFamily =
+        monoBase.fontFamily ?? editor.inlineCodeStyle.fontFamily ?? 'monospace';
+    final codeFamilyFallback =
+        monoBase.fontFamilyFallback ??
         editor.inlineCodeStyle.fontFamilyFallback ??
         const ['monospace'];
     final tableHeaderSurface = material.Color.alphaBlend(
-      foreground.withValues(alpha: 0.035),
+      foreground.withValues(alpha: 0.045),
       editor.background,
     );
     final codeSurface = material.Color.alphaBlend(
       foreground.withValues(alpha: 0.045),
       editor.background,
     );
+    // Notion-like: active cell uses a soft primary tint, not a lit-up frame.
+    // Keep bands/rings hairline so chrome never reads as a thick highlight.
     final activeCellSurface = material.Color.alphaBlend(
-      foreground.withValues(alpha: 0.055),
+      editor.primary.withValues(alpha: 0.05),
       editor.background,
     );
+    final hoverCellSurface = material.Color.alphaBlend(
+      editor.primary.withValues(alpha: 0.022),
+      editor.background,
+    );
+    final bandSurface = material.Color.alphaBlend(
+      editor.primary.withValues(alpha: 0.016),
+      editor.background,
+    );
+    // Soft focus wash — 1px ring is applied by cells; keep color low-alpha.
+    final focusRing = editor.primary.withValues(alpha: 0.18);
     final footnoteSurface = material.Color.alphaBlend(
       foreground.withValues(alpha: 0.065),
       editor.background,
     );
 
+    final ladder = DocumentTypographyLadder.forDensity(density);
     final paragraph = inherited.merge(
       editor.paragraphStyle.copyWith(
         fontFamily: bodyFamily,
-        fontSize: 16,
-        height: 1.58,
+        fontSize: ladder.bodySize,
+        height: ladder.bodyHeight,
         letterSpacing: 0,
         color: foreground,
       ),
     );
+    final headingScale = isCompact ? 0.92 : 1.0;
+    // Inline code shares the Document Mono Ladder with fenced code (not IDE
+    // source density 13 and not body 16).
     final codeStyle = editor.inlineCodeStyle.copyWith(
       fontFamily: codeFamily,
       fontFamilyFallback: codeFamilyFallback,
-      fontSize: 13.5,
-      height: 1.45,
+      fontSize: ladder.inlineCodeSize,
+      height: ladder.monoHeight,
       letterSpacing: 0,
       color: foreground,
       backgroundColor: editor.muted.withValues(alpha: 0.76),
@@ -193,56 +278,57 @@ final class MarkdownDocumentThemeData {
     const success = material.Color(0xFF16A34A);
 
     return MarkdownDocumentThemeData(
-      maxContentWidth: 1248,
-      density: MarkdownDocumentDensity.comfortable,
+      // Compact = centered ~720 note column; comfortable = full ~1248.
+      maxContentWidth: isCompact ? 720 : 1248,
+      density: density,
       contentAlignment: MarkdownDocumentContentAlignment.centered,
-      pagePadding: const material.EdgeInsets.symmetric(
-        horizontal: 32,
-        vertical: 28,
-      ),
-      blockSpacingScale: 1,
-      surfacePaddingScale: 1,
+      pagePadding: isCompact
+          ? const material.EdgeInsets.symmetric(horizontal: 20, vertical: 12)
+          : const material.EdgeInsets.symmetric(horizontal: 32, vertical: 28),
+      // Compact reader: tighter rhythm so more prose fits without feeling cramped.
+      blockSpacingScale: isCompact ? 0.55 : 1,
+      surfacePaddingScale: isCompact ? 0.72 : 1,
       paragraphStyle: paragraph,
       heading1Style: paragraph.copyWith(
-        fontSize: 31,
+        fontSize: 31 * headingScale,
         height: 1.14,
         fontWeight: material.FontWeight.w700,
         letterSpacing: 0,
       ),
       heading2Style: paragraph.copyWith(
-        fontSize: 25,
+        fontSize: 25 * headingScale,
         height: 1.18,
         fontWeight: material.FontWeight.w700,
         letterSpacing: 0,
       ),
       heading3Style: paragraph.copyWith(
-        fontSize: 20,
+        fontSize: 20 * headingScale,
         height: 1.25,
         fontWeight: material.FontWeight.w600,
         letterSpacing: 0,
       ),
       heading4Style: paragraph.copyWith(
-        fontSize: 18,
+        fontSize: 18 * headingScale,
         height: 1.28,
         fontWeight: material.FontWeight.w600,
         letterSpacing: 0,
       ),
       heading5Style: paragraph.copyWith(
-        fontSize: 16,
+        fontSize: isCompact ? 15.0 : 16.0,
         height: 1.34,
         fontWeight: material.FontWeight.w600,
         letterSpacing: 0,
       ),
       heading6Style: paragraph.copyWith(
-        fontSize: 14.5,
+        fontSize: isCompact ? 13.5 : 14.5,
         height: 1.35,
         fontWeight: material.FontWeight.w700,
         letterSpacing: 0,
         color: mutedForeground,
       ),
       listMarkerStyle: paragraph.copyWith(color: mutedForeground),
-      listIndentWidth: 28,
-      listMarkerWidth: 28,
+      listIndentWidth: isCompact ? 22 : 28,
+      listMarkerWidth: isCompact ? 22 : 28,
       bulletListMarkerVerticalOffset: -1.5,
       numberedListMarkerVerticalOffset: -2.0,
       todoMarkerVerticalOffset: 2,
@@ -258,27 +344,36 @@ final class MarkdownDocumentThemeData {
       wikiLinkColor: editor.primary,
       wikiLinkBackground: editor.primary.withValues(alpha: 0.08),
       embedBackground: editor.primary.withValues(alpha: 0.12),
-      highlightBackground: warning.withValues(alpha: 0.22),
+      highlightBackground: warning.withValues(alpha: 0.16),
       highlightForeground: foreground,
       footnoteColor: mutedForeground,
       footnoteBackground: footnoteSurface,
-      tableBorder: editor.border.withValues(alpha: 0.76),
+      tableBorder: editor.border.withValues(alpha: 0.55),
       tableHeaderBackground: tableHeaderSurface,
-      tableCellStyle: paragraph.copyWith(fontSize: 14.5, height: 1.42),
+      tableCellStyle: paragraph.copyWith(
+        fontSize: ladder.monoSize,
+        height: 1.42,
+      ),
       tableHeaderStyle: paragraph.copyWith(
-        fontSize: 13.5,
+        fontSize: ladder.monoSize - 1,
         height: 1.35,
         fontWeight: material.FontWeight.w700,
         color: foreground,
       ),
       tableActiveCellBackground: activeCellSurface,
+      tableHoverCellBackground: hoverCellSurface,
+      tableBandBackground: bandSurface,
+      tableFocusRing: focusRing,
       codeBlockBackground: codeSurface,
       codeBlockBorder: editor.border.withValues(alpha: 0.78),
       codeBlockForeground: foreground,
       codeBlockMutedForeground: mutedForeground,
-      calloutTextStyle: paragraph.copyWith(fontSize: 15.5, height: 1.5),
+      calloutTextStyle: paragraph.copyWith(
+        fontSize: isCompact ? 14.5 : 15.5,
+        height: isCompact ? 1.42 : 1.5,
+      ),
       calloutTitleStyle: paragraph.copyWith(
-        fontSize: 14.5,
+        fontSize: isCompact ? 13.5 : 14.5,
         height: 1.35,
         fontWeight: material.FontWeight.w700,
       ),
@@ -329,6 +424,9 @@ final class MarkdownDocumentThemeData {
     material.TextStyle? tableCellStyle,
     material.TextStyle? tableHeaderStyle,
     material.Color? tableActiveCellBackground,
+    material.Color? tableHoverCellBackground,
+    material.Color? tableBandBackground,
+    material.Color? tableFocusRing,
     material.Color? codeBlockBackground,
     material.Color? codeBlockBorder,
     material.Color? codeBlockForeground,
@@ -385,6 +483,10 @@ final class MarkdownDocumentThemeData {
       tableHeaderStyle: tableHeaderStyle ?? this.tableHeaderStyle,
       tableActiveCellBackground:
           tableActiveCellBackground ?? this.tableActiveCellBackground,
+      tableHoverCellBackground:
+          tableHoverCellBackground ?? this.tableHoverCellBackground,
+      tableBandBackground: tableBandBackground ?? this.tableBandBackground,
+      tableFocusRing: tableFocusRing ?? this.tableFocusRing,
       codeBlockBackground: codeBlockBackground ?? this.codeBlockBackground,
       codeBlockBorder: codeBlockBorder ?? this.codeBlockBorder,
       codeBlockForeground: codeBlockForeground ?? this.codeBlockForeground,

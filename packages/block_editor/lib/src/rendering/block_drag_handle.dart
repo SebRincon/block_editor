@@ -92,7 +92,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (widget.showAddBlockButton) ...[
-                  Tooltip(
+                  BlockEditorTooltip(
                     message: 'Add block below',
                     waitDuration: const Duration(milliseconds: 650),
                     preferBelow: false,
@@ -105,8 +105,8 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
                 ],
                 MouseRegion(
                   cursor: SystemMouseCursors.grab,
-                  child: Draggable<int>(
-                    data: widget.index,
+                  child: Draggable<String>(
+                    data: widget.blockId,
                     feedback: widget.feedbackWidget,
                     child: _BlockControlButton(
                       icon: Icons.drag_indicator,
@@ -169,7 +169,7 @@ class _BlockControlButton extends StatelessWidget {
         ),
         child: SizedBox.square(
           dimension: 22,
-          child: Icon(icon, size: 15, color: editorTheme.mutedForeground),
+          child: Icon(icon, size: 14, color: editorTheme.mutedForeground),
         ),
       ),
     );
@@ -219,20 +219,17 @@ class _BlockDropTargetState extends State<BlockDropTarget> {
 
   @override
   Widget build(BuildContext context) {
-    return DragTarget<int>(
-      onWillAcceptWithDetails: (details) => details.data != widget.index,
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (details) => details.data != widget.blockId,
       onAcceptWithDetails: (details) {
-        final draggedIndex = details.data;
-        var targetIndex = widget.index;
-        if (draggedIndex < targetIndex) {
-          targetIndex = targetIndex - 1;
-        }
-        final blockId = widget.blockIdResolver(draggedIndex);
-        if (blockId != null) {
-          widget.onEvent(
-            BlockReorderedEvent(blockId: blockId, newIndex: targetIndex),
-          );
-        }
+        // Ids, not root indices: a nested block has no root index, and the
+        // old int payload indexed blocks[-1] for one.
+        widget.onEvent(
+          BlockMovedBeforeEvent(
+            blockId: details.data,
+            targetBlockId: widget.blockId,
+          ),
+        );
       },
       onLeave: (_) => setState(() => _isOver = false),
       onMove: (_) => setState(() => _isOver = true),
@@ -336,7 +333,11 @@ class BlockGhost extends StatelessWidget {
       BlockTypes.link ||
       BlockTypes.video ||
       BlockTypes.youtube ||
-      BlockTypes.file => true,
+      BlockTypes.file ||
+      BlockTypes.code ||
+      BlockTypes.callout ||
+      BlockTypes.math ||
+      BlockTypes.mermaid => true,
       _ => false,
     };
   }

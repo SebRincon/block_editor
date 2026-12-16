@@ -23,6 +23,7 @@ class BlockCursor extends StatelessWidget {
     this.cursorColor = const Color(0xFF000000),
     this.cursorWidth = 2.0,
     this.animation,
+
     /// Retained for API compatibility; ignored when [animation] is null
     /// (static caret). Used only when a host supplies a custom [animation].
     this.blinkDuration = const Duration(milliseconds: 1060),

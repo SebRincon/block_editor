@@ -1,0 +1,59 @@
+# VT-340 checkpoints
+
+## 2026-12-16 · Document integrity and authoring
+
+### Scope
+
+Start at b83df2a. Recover the block features from the parked a278393 work, keeping the released host callbacks and image renderer. Retain Flutter ListView, omit the experimental sliver, deferred table/code swap, trace tooling and agent transport. Keep the library independent of CodeForge.
+
+### Measured result
+
+- The original editing probe passed 35/35 cases. The 20 fidelity fixtures and 95 Markdown files from the host audit survived two passes exactly. No false positives from inspect.
+- Editing the middle paragraph then encoding took 0.217, 0.639 and 4.115 ms median at 100, 1,000 and 5,000 blocks. The same audit workload previously took 0.819, 5.021 and 21.072 ms. These are local Flutter test timings for encoding alone, five warmups and thirty samples per size. Every result matched a direct source splice.
+- The released plan surface already had a four-pixel difference on this machine. The recovered document typography and chrome changed 239,205 pixels (22.15%). Inspected both renders at 900 × 1,200 before refreshing the single plan image. Code now uses a 14.5 mono size, hides line numbers by default and reveals controls on hover. Tables have quieter borders and bands. Headings, the list and diagram remain visible without overlap.
+
+### Verification and next checkpoint
+
+From packages/block_editor run `flutter test --no-pub`, `flutter analyze --no-pub` and `flutter test --no-pub -r expanded tool/markdown_performance_test.dart`. The first integration run passed 872 tests with only the intended golden change outstanding. The separate source-integrity suite then passed 25 tests and the refreshed golden passed. Re-run the complete suite after input, reveal and marker checks.
+
+## 2026-12-16 · Narrow panes and output spans
+
+### Scope
+
+A native host smoke exposed inverted width bounds when a split pane was narrower than its code or callout minimum. Bound preferred content widths by the incoming constraints. Expose onBlockEncoded so a host can track the exact current root ranges during normalization and structural edits.
+
+### Measured result
+
+The narrow cases passed at widths 80, 112 and 150 in both modes. Changed and inserted root slices matched their raw UTF-16 offsets including CRLF. The refreshed plan golden remained unchanged.
+
+### Verification and next checkpoint
+
+The targeted run of narrow_content_test.dart, source_integrity_test.dart and markdown_document_surface_golden_test.dart passed 33 tests. Follow up with the host profile run.
+
+## 2026-12-16 · Input lifecycle and table layout
+
+### Scope
+
+Keep focus and IME pre-edits with the active field, route embedded undo through the document, and open collapsed parents during navigation. Move table controls to a follower overlay with fallback placement at the screen edge. Keep live headings and recycled rows current.
+
+### Measured result
+
+The flush-grid test measures a one-pixel border, identical grid bounds on hover and focus, and reachable controls at the window edge. Widget tests exercise delayed platform composition, table undo and redo, marker dismissal, collapsed heading reveal, rapid navigation and disposal. The host retains responsibility for native input and save checks.
+
+### Verification and next checkpoint
+
+The complete packages/block_editor suite passed 912 tests with the single refreshed golden, and flutter analyze --no-pub reported no issues. Recheck cancellation, source changes and cross-package use before handoff.
+
+## 2026-12-16 · Final library checks
+
+### Scope
+
+Delay recording IME history until commit, retain literal trailing spaces across reload, preserve one-column tables, update generated contents links on heading changes and move action-menu items within their actual sibling list. The table overlay leaves the grid in normal flow. Document undo handles embedded field edits and the host can observe active pre-edits.
+
+### Measured result
+
+The full package run passed 918 tests. The 35 original editing probes and the 20-fixture, 95-file Markdown audit passed separately. The refreshed plan golden passed at its existing comparison tolerance. No upstream application-specific files or native transport are included.
+
+### Verification and handoff
+
+Ran flutter test --no-pub -r expanded and flutter analyze --no-pub in packages/block_editor. Analyzer clean. Host integration and physical input-method checks belong in the consuming desktop app. The integration guide describes callback spans, composition, replacement and immutable source caching.

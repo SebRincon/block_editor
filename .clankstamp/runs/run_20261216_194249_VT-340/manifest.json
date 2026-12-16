@@ -1,0 +1,33 @@
+{
+  "schema_version": "0.1",
+  "run_id": "run_20261216_194249_VT-340",
+  "title": "Protect Markdown source and recover block editing",
+  "status": "ready",
+  "created_at": "2026-12-16T19:42:49.162093Z",
+  "updated_at": "2026-12-16T19:42:49.162093Z",
+  "repo": {
+    "root": ".",
+    "remote": "https://github.com/SebRincon/block_editor.git",
+    "base_commit": "b83df2a0faea5b5f3ae90b3999e1a3049a8c69b2",
+    "head_commit": "dea200edc2cf01659c487f44d28a3316c8deda5b",
+    "dirty_at_start": false,
+    "dirty_at_finish": false
+  },
+  "task": {
+    "id": "VT-340",
+    "title": "Protect Markdown source and recover block editing"
+  },
+  "harness": {
+    "name": "codex"
+  },
+  "artifacts": {
+    "events": "events.jsonl",
+    "tour": "tour.jsonl",
+    "hunks": "hunks.jsonl",
+    "evidence": "evidence.jsonl",
+    "review": "review.jsonl",
+    "decisions": "decisions.jsonl",
+    "findings": "findings.jsonl",
+    "patch_full": "patches/full.patch"
+  }
+}

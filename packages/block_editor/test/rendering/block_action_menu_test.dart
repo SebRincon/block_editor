@@ -65,6 +65,7 @@ void main() {
 
       expect(find.text('Select block'), findsOneWidget);
       expect(find.text('Copy Markdown'), findsOneWidget);
+      expect(find.text('Copy link to block'), findsOneWidget);
       expect(find.text('Delete block'), findsOneWidget);
       expect(find.text('Duplicate block'), findsOneWidget);
       expect(find.text('Turn into'), findsOneWidget);

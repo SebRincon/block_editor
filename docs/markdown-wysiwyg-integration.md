@@ -7,6 +7,16 @@ This document captures the current state of the `block_editor` work intended for
 - The user can toggle between block editing and raw Markdown editing in the host editor.
 - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
 
+## 2026-12-16 · VT-340 library contract
+
+Use `BlockMarkdownCodec.encode` for file writes. Offsets and `sourceMarkdown` refer to the exact input, including CRLF and UTF-16 surrogate pairs. Nested spans are document-relative. A whitespace-only file has a single editable paragraph with a real source span. Use `document.copyWith(blocks: ...)` when rebinding IDs so file boundaries and the preferred line ending survive. On a semantic edit the source annotations still describe the last decode. Decode fresh output before using offsets against a new revision.
+
+`BlockController.revision` increases on document changes, undo, redo and replacement. `runBatch` groups compound edits into one history step. No-op batches retain redo. Reloading an external file with `replaceDocument(recordUndo: false)` starts a fresh history. Skip replacement when the source is unchanged. `isComposing` lets a host defer competing writes during IME pre-edit. `revealBlock(id)` requests scrolling and `BlockEditorWidget.agentBlockId` is a display-only signal. The host owns authorization and all agent operations.
+
+Use the optional onBlockEncoded callback during encoding for current half-open UTF-16 ranges of root blocks. It excludes file boundaries and inter-block gaps. The codec caches source matches by immutable leaf identity. Nodes with mutable attributes and containers are always checked. Generated contents lists refresh on heading changes. Table controls follow the grid in an overlay, preserving cell placement on hover and focus. Embedded text fields share the document history and expose active pre-edits to the controller.
+
+The slash menu respects `slashCommandAllowlist`, including omission of action entries for restricted hosts. `onPasteText` gives the host first refusal. Image target strings remain available to `ImageBlockConfig.builder`. The editor retains Flutter ListView and mounts editable code and table fields directly. See the [VT-340 verification ledger](../checkpoints.md).
+
 ## Current Architecture
 
 `BlockEditorWidget` remains the main editor surface. It is controlled by a caller-owned `BlockController`, so CodeForge can create a controller per opened Markdown document and dispose it when the editor tab closes.
@@ -34,7 +44,9 @@ The current Markdown block mappings are:
 | `---` / `***` / `___` | `divider` |
 | Fenced code blocks | `code` with `language` attribute and code stored in `delta` |
 | GitHub-style pipe tables | `table` with `headers`, `rows`, and optional `alignments` attributes |
-| Images and links | `image` / `link` blocks where they fit the built-in model |
+| Images and links | `image` blocks and inline hyperlinks |
+| `<details>` with `<summary>` | `toggle` with editable block children |
+| `<!-- vten:toc -->` | `toc` with links to document headings |
 
 Inline Markdown currently supports bold, italic, bold+italic, strikethrough, inline code, links, variables, and tags through `TextDelta` operations.
 
@@ -589,7 +601,7 @@ CodeForge use block mode without rewriting unchanged Markdown.
 
 The report includes:
 
-- normalized original Markdown
+- original Markdown including physical line endings and outer whitespace
 - source-preserving encoded Markdown
 - normalized encoded Markdown
 - exact source-preserving round-trip status
@@ -688,5 +700,3 @@ The best next phase is to stabilize the Markdown authoring experience rather tha
 - Add Markdown-preserving fallbacks for unsupported constructs.
 - Add a host-level dirty-state contract for raw/block toggles.
 - Add larger real-document golden or snapshot tests using CodeForge docs such as `plan.md`.
-- Add performance checks for larger Markdown files.
-- Decide whether block-level undo should batch paste and table edits into single undo steps.

@@ -366,9 +366,11 @@ void main() {
       ]);
     });
 
-    testWidgets('decoded markdown tables render inline styles in cells', (
+    testWidgets('decoded markdown tables keep styled cell source in TextFields', (
       tester,
     ) async {
+      // Editable cells always use TextField for stable metrics. Source retains
+      // Markdown delimiters; paint hides them via _MarkdownInlineEditingController.
       final tableController = BlockController(
         document: BlockMarkdownCodec.decode('''
 | Syntax | Rendered |
@@ -385,17 +387,22 @@ void main() {
       await tester.pumpWidget(
         wrap(BlockEditorWidget(controller: tableController)),
       );
+      await tester.pumpAndSettle();
 
-      expect(find.text('bold text', findRichText: true), findsOneWidget);
-      expect(find.text('italic text', findRichText: true), findsOneWidget);
-      expect(find.text('highlighted text', findRichText: true), findsOneWidget);
-      expect(find.text('inline code', findRichText: true), findsOneWidget);
-      expect(find.text('Docs', findRichText: true), findsOneWidget);
-      expect(find.text('alias', findRichText: true), findsOneWidget);
-      expect(find.text('**bold text**', findRichText: true), findsNothing);
+      expect(find.widgetWithText(TextField, '**bold text**'), findsOneWidget);
+      expect(find.widgetWithText(TextField, '*italic text*'), findsOneWidget);
       expect(
-        find.text('==highlighted text==', findRichText: true),
-        findsNothing,
+        find.widgetWithText(TextField, '==highlighted text=='),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TextField, '`inline code`'), findsOneWidget);
+      expect(
+        find.widgetWithText(TextField, '[Docs](https://example.com)'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(TextField, '[[Target page|alias]]'),
+        findsOneWidget,
       );
     });
 
@@ -808,21 +815,36 @@ void main() {
       );
       addTearDown(tableController.dispose);
       await tester.pumpWidget(
-        wrap(BlockEditorWidget(controller: tableController)),
+        wrap(
+          SizedBox(
+            width: 900,
+            height: 600,
+            child: BlockEditorWidget(controller: tableController),
+          ),
+        ),
       );
+      await tester.pumpAndSettle();
 
-      await hoverTableCell(tester, 'A');
-      await tester.tap(find.byTooltip('Align center'));
+      // Focus a header cell so column chrome (including align) is mounted.
+      await tester.tap(find.widgetWithText(TextField, 'A'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final alignCenter = find.byTooltip('Align center');
+      expect(alignCenter, findsOneWidget);
+      await tester.tap(alignCenter);
+      await tester.pumpAndSettle();
 
       expect(tableController.document.blocks.single.attributes['alignments'], [
         'center',
         '',
       ]);
 
-      await hoverTableCell(tester, 'A');
-      await tester.tap(find.byTooltip('Align center'));
+      await tester.tap(find.widgetWithText(TextField, 'A'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byTooltip('Align center'));
+      await tester.pumpAndSettle();
 
       expect(tableController.document.blocks.single.attributes['alignments'], [
         '',
@@ -1049,61 +1071,59 @@ void main() {
       expect(renderer.selection, isA<NoSelection>());
     });
 
-    testWidgets(
-      'multi-block selection washes structural code between prose',
-      (tester) async {
-        final multi = BlockController(
-          document: BlockDocument([
-            BlockNode(
-              id: 'p1',
-              type: BlockTypes.paragraph,
-              delta: TextDelta.fromPlainText('Above'),
-            ),
-            BlockNode(
-              id: 'c1',
-              type: BlockTypes.code,
-              delta: TextDelta.fromPlainText('print(1)'),
-              attributes: const {'language': 'dart'},
-            ),
-            BlockNode(
-              id: 'p2',
-              type: BlockTypes.paragraph,
-              delta: TextDelta.fromPlainText('Below'),
-            ),
-          ]),
-        );
-        addTearDown(multi.dispose);
-        multi.updateSelection(
-          const ExpandedSelection(
-            anchor: SelectionPoint(blockId: 'p1', offset: 0),
-            focus: SelectionPoint(blockId: 'p2', offset: 5),
+    testWidgets('multi-block selection washes structural code between prose', (
+      tester,
+    ) async {
+      final multi = BlockController(
+        document: BlockDocument([
+          BlockNode(
+            id: 'p1',
+            type: BlockTypes.paragraph,
+            delta: TextDelta.fromPlainText('Above'),
           ),
-        );
+          BlockNode(
+            id: 'c1',
+            type: BlockTypes.code,
+            delta: TextDelta.fromPlainText('print(1)'),
+            attributes: const {'language': 'dart'},
+          ),
+          BlockNode(
+            id: 'p2',
+            type: BlockTypes.paragraph,
+            delta: TextDelta.fromPlainText('Below'),
+          ),
+        ]),
+      );
+      addTearDown(multi.dispose);
+      multi.updateSelection(
+        const ExpandedSelection(
+          anchor: SelectionPoint(blockId: 'p1', offset: 0),
+          focus: SelectionPoint(blockId: 'p2', offset: 5),
+        ),
+      );
 
-        await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
-        await tester.pump();
+      await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
+      await tester.pump();
 
-        // Intermediate + structural code blocks use foreground wash.
-        final overlays = tester
-            .widgetList<CustomPaint>(find.byType(CustomPaint))
-            .where(
-              (paint) =>
-                  paint.foregroundPainter is SelectionHighlightPainter,
-            )
-            .toList();
-        expect(overlays, isNotEmpty);
-        final covered = overlays
-            .map((p) => p.foregroundPainter! as SelectionHighlightPainter)
-            .where((p) => p.isCovered)
-            .length;
-        // Code (intermediate) must be covered; whole-block prose may also
-        // be covered when the span is full-block on the ends.
-        expect(covered, greaterThanOrEqualTo(1));
+      // Intermediate + structural code blocks use foreground wash.
+      final overlays = tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .where(
+            (paint) => paint.foregroundPainter is SelectionHighlightPainter,
+          )
+          .toList();
+      expect(overlays, isNotEmpty);
+      final covered = overlays
+          .map((p) => p.foregroundPainter! as SelectionHighlightPainter)
+          .where((p) => p.isCovered)
+          .length;
+      // Code (intermediate) must be covered; whole-block prose may also
+      // be covered when the span is full-block on the ends.
+      expect(covered, greaterThanOrEqualTo(1));
 
-        // Code field still mounted under the wash.
-        expect(find.widgetWithText(TextField, 'print(1)'), findsOneWidget);
-      },
-    );
+      // Code field still mounted under the wash.
+      expect(find.widgetWithText(TextField, 'print(1)'), findsOneWidget);
+    });
 
     testWidgets(
       'dragging inside a code fence does not create a document selection',
@@ -1150,87 +1170,85 @@ void main() {
       },
     );
 
-    testWidgets(
-      'two-block span including code fully washes the code block',
-      (tester) async {
-        final multi = BlockController(
-          document: BlockDocument([
-            BlockNode(
-              id: 'p1',
-              type: BlockTypes.paragraph,
-              delta: TextDelta.fromPlainText('Intro'),
-            ),
-            BlockNode(
-              id: 'c1',
-              type: BlockTypes.code,
-              delta: TextDelta.fromPlainText('x = 1'),
-              attributes: const {'language': 'text'},
-            ),
-          ]),
-        );
-        addTearDown(multi.dispose);
-        multi.updateSelection(
-          const ExpandedSelection(
-            anchor: SelectionPoint(blockId: 'p1', offset: 2),
-            focus: SelectionPoint(blockId: 'c1', offset: 5),
+    testWidgets('two-block span including code fully washes the code block', (
+      tester,
+    ) async {
+      final multi = BlockController(
+        document: BlockDocument([
+          BlockNode(
+            id: 'p1',
+            type: BlockTypes.paragraph,
+            delta: TextDelta.fromPlainText('Intro'),
           ),
-        );
-
-        await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
-        await tester.pump();
-
-        final coveredPainters = tester
-            .widgetList<CustomPaint>(find.byType(CustomPaint))
-            .map((p) => p.foregroundPainter)
-            .whereType<SelectionHighlightPainter>()
-            .where((p) => p.isCovered)
-            .toList();
-        expect(coveredPainters, isNotEmpty);
-      },
-    );
-
-    testWidgets(
-      'two-block span including table fully washes the table block',
-      (tester) async {
-        final multi = BlockController(
-          document: BlockDocument([
-            BlockNode(
-              id: 'p1',
-              type: BlockTypes.paragraph,
-              delta: TextDelta.fromPlainText('Before table'),
-            ),
-            BlockNode(
-              id: 't1',
-              type: BlockTypes.table,
-              attributes: const {
-                'headers': ['A', 'B'],
-                'rows': [
-                  ['1', '2'],
-                ],
-              },
-            ),
-          ]),
-        );
-        addTearDown(multi.dispose);
-        multi.updateSelection(
-          const ExpandedSelection(
-            anchor: SelectionPoint(blockId: 'p1', offset: 0),
-            focus: SelectionPoint(blockId: 't1', offset: 0),
+          BlockNode(
+            id: 'c1',
+            type: BlockTypes.code,
+            delta: TextDelta.fromPlainText('x = 1'),
+            attributes: const {'language': 'text'},
           ),
-        );
+        ]),
+      );
+      addTearDown(multi.dispose);
+      multi.updateSelection(
+        const ExpandedSelection(
+          anchor: SelectionPoint(blockId: 'p1', offset: 2),
+          focus: SelectionPoint(blockId: 'c1', offset: 5),
+        ),
+      );
 
-        await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
-        await tester.pump();
+      await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
+      await tester.pump();
 
-        final coveredPainters = tester
-            .widgetList<CustomPaint>(find.byType(CustomPaint))
-            .map((p) => p.foregroundPainter)
-            .whereType<SelectionHighlightPainter>()
-            .where((p) => p.isCovered)
-            .toList();
-        expect(coveredPainters, isNotEmpty);
-      },
-    );
+      final coveredPainters = tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((p) => p.foregroundPainter)
+          .whereType<SelectionHighlightPainter>()
+          .where((p) => p.isCovered)
+          .toList();
+      expect(coveredPainters, isNotEmpty);
+    });
+
+    testWidgets('two-block span including table fully washes the table block', (
+      tester,
+    ) async {
+      final multi = BlockController(
+        document: BlockDocument([
+          BlockNode(
+            id: 'p1',
+            type: BlockTypes.paragraph,
+            delta: TextDelta.fromPlainText('Before table'),
+          ),
+          BlockNode(
+            id: 't1',
+            type: BlockTypes.table,
+            attributes: const {
+              'headers': ['A', 'B'],
+              'rows': [
+                ['1', '2'],
+              ],
+            },
+          ),
+        ]),
+      );
+      addTearDown(multi.dispose);
+      multi.updateSelection(
+        const ExpandedSelection(
+          anchor: SelectionPoint(blockId: 'p1', offset: 0),
+          focus: SelectionPoint(blockId: 't1', offset: 0),
+        ),
+      );
+
+      await tester.pumpWidget(wrap(BlockEditorWidget(controller: multi)));
+      await tester.pump();
+
+      final coveredPainters = tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((p) => p.foregroundPainter)
+          .whereType<SelectionHighlightPainter>()
+          .where((p) => p.isCovered)
+          .toList();
+      expect(coveredPainters, isNotEmpty);
+    });
   });
 
   group('BlockEditorWidget — keyboard shortcuts', () {
@@ -1958,6 +1976,58 @@ void main() {
           .widgetList<NumberedListWidget>(find.byType(NumberedListWidget))
           .toList();
       expect(widgets.map((widget) => widget.number), [1, 1, 2, 2]);
+    });
+  });
+
+  group('whole-block cursor visibility', () {
+    testWidgets('collapsed selection on a divider highlights the block', (
+      tester,
+    ) async {
+      final divider = BlockNode(type: BlockTypes.divider);
+      final controller = BlockController(
+        document: BlockDocument([
+          paragraph(id: 'p1', text: 'above'),
+          divider,
+          paragraph(id: 'p2', text: 'below'),
+        ]),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(wrap(BlockEditorWidget(controller: controller)));
+
+      bool anyHighlighted() => tester
+          .widgetList<BlockSelectionOverlay>(find.byType(BlockSelectionOverlay))
+          .any((o) => o.isCovered);
+
+      expect(anyHighlighted(), isFalse);
+
+      // Arrow navigation lands on the caret-less divider — the whole block
+      // must highlight so the cursor never disappears.
+      controller.collapseSelection(divider.id, 0);
+      await tester.pump();
+      expect(anyHighlighted(), isTrue);
+
+      // Moving on to a text block clears the whole-block highlight
+      // (chrome propagates one frame behind the selection stream).
+      controller.collapseSelection('p2', 0);
+      await tester.pump();
+      await tester.pump();
+      expect(anyHighlighted(), isFalse);
+    });
+
+    testWidgets('tapping a divider lands the cursor on it', (tester) async {
+      final divider = BlockNode(type: BlockTypes.divider);
+      final controller = BlockController(
+        document: BlockDocument([paragraph(id: 'p1', text: 'above'), divider]),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(wrap(BlockEditorWidget(controller: controller)));
+
+      await tester.tap(find.byType(DividerWidget));
+      await tester.pump();
+
+      final sel = controller.selection;
+      expect(sel, isA<CollapsedSelection>());
+      expect((sel as CollapsedSelection).point.blockId, divider.id);
     });
   });
 }

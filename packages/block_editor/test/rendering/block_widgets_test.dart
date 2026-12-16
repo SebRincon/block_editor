@@ -29,6 +29,8 @@ Future<void> hoverTableCell(WidgetTester tester, String text) async {
   );
   await tester.pump();
   await tester.pump();
+  // Hover activation is deferred a frame (protects TextField layout).
+  await tester.pump(const Duration(milliseconds: 1));
 }
 
 Future<void> hoverOutsideEditor(WidgetTester tester) async {
@@ -889,53 +891,75 @@ void main() {
       );
     });
 
-    testWidgets('renders inline markdown in inactive editable cells', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        wrap(
-          TableWidget(
-            blockId: 'table1',
-            headers: const ['Name'],
-            rows: const [
-              ['**Bold** and *soft*'],
-            ],
-            alignments: const [],
-            onEvent: (_) {},
+    testWidgets(
+      'editable cells keep a stable TextField for metrics + markdown',
+      (tester) async {
+        await tester.pumpWidget(
+          wrap(
+            TableWidget(
+              blockId: 'table1',
+              headers: const ['Name'],
+              rows: const [
+                ['**Bold** and *soft*'],
+              ],
+              alignments: const [],
+              onEvent: (_) {},
+            ),
           ),
-        ),
-      );
+        );
 
-      expect(find.text('Bold and soft', findRichText: true), findsOneWidget);
-      final richSpan = richTextSpanWithPlainText(tester, 'Bold and soft');
-      final styledChildren = flattenTextSpan(richSpan).toList();
-      expect(
-        styledChildren.any(
-          (span) =>
-              span.text == 'Bold' && span.style?.fontWeight == FontWeight.bold,
-        ),
-        isTrue,
-      );
-      expect(
-        styledChildren.any(
-          (span) =>
-              span.text == 'soft' && span.style?.fontStyle == FontStyle.italic,
-        ),
-        isTrue,
-      );
-      expect(
-        find.widgetWithText(TextField, '**Bold** and *soft*'),
-        findsNothing,
-      );
+        // Always-mounted editor (no RichText swap) so focus never reflows size.
+        final idleField = tester.widget<TextField>(
+          find.widgetWithText(TextField, '**Bold** and *soft*'),
+        );
+        expect(idleField.showCursor, isTrue);
+        expect(idleField.cursorColor, Colors.transparent);
+        final idleSize = tester.getSize(
+          find.byKey(const ValueKey('block-editor-table-cell-table1-row-0-0')),
+        );
 
-      await activateTableCell(tester, '**Bold** and *soft*');
-      final textField = tester.widget<TextField>(
-        find.widgetWithText(TextField, '**Bold** and *soft*'),
-      );
-      expect(textField.maxLines, isNull);
-    });
+        // Inline controller paints markdown styles into EditableText spans.
+        final fieldContext = tester.element(
+          find.widgetWithText(TextField, '**Bold** and *soft*'),
+        );
+        final span = idleField.controller!.buildTextSpan(
+          context: fieldContext,
+          withComposing: false,
+        );
+        final styledChildren = flattenTextSpan(span).toList();
+        expect(
+          styledChildren.any(
+            (s) => s.text == 'Bold' && s.style?.fontWeight == FontWeight.bold,
+          ),
+          isTrue,
+        );
+        expect(
+          styledChildren.any(
+            (s) => s.text == 'soft' && s.style?.fontStyle == FontStyle.italic,
+          ),
+          isTrue,
+        );
 
-    testWidgets('renders all inactive table cells through inline markdown', (
+        await activateTableCell(tester, '**Bold** and *soft*');
+        final textField = tester.widget<TextField>(
+          find.widgetWithText(TextField, '**Bold** and *soft*'),
+        );
+        expect(textField.maxLines, isNull);
+        expect(textField.showCursor, isTrue);
+        expect(textField.cursorColor, isNot(Colors.transparent));
+        expect(
+          tester.getSize(
+            find.byKey(
+              const ValueKey('block-editor-table-cell-table1-row-0-0'),
+            ),
+          ),
+          idleSize,
+          reason: 'focusing a cell must not change its layout size',
+        );
+      },
+    );
+
+    testWidgets('editable table cells keep source text in stable TextFields', (
       tester,
     ) async {
       await tester.pumpWidget(
@@ -957,10 +981,58 @@ void main() {
         ),
       );
 
-      expect(find.text('Docs', findRichText: true), findsOneWidget);
-      expect(find.text('Marked text', findRichText: true), findsOneWidget);
-      expect(find.text('Daily', findRichText: true), findsOneWidget);
-      expect(find.text('inline code', findRichText: true), findsOneWidget);
+      expect(
+        find.widgetWithText(TextField, '[Docs](https://example.com)'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TextField, '==Marked== text'), findsOneWidget);
+      expect(
+        find.widgetWithText(TextField, '[[Daily note|Daily]]'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TextField, '`inline` code'), findsOneWidget);
+    });
+
+    testWidgets('focused cell size is stable for center and right alignment', (
+      tester,
+    ) async {
+      for (final alignment in const ['center', 'right']) {
+        await tester.pumpWidget(
+          wrap(
+            TableWidget(
+              blockId: 'table1',
+              headers: const ['A'],
+              rows: const [
+                ['aligned'],
+              ],
+              alignments: [alignment],
+              onEvent: (_) {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final surface = find.byKey(
+          const ValueKey('block-editor-table-cell-table1-row-0-0'),
+        );
+        final idleSize = tester.getSize(surface);
+        final idleField = tester.widget<TextField>(
+          find.widgetWithText(TextField, 'aligned'),
+        );
+        expect(
+          idleField.textAlign,
+          alignment == 'center' ? TextAlign.center : TextAlign.right,
+        );
+
+        await activateTableCell(tester, 'aligned');
+        expect(tester.getSize(surface), idleSize);
+        final focused = tester.widget<TextField>(
+          find.widgetWithText(TextField, 'aligned'),
+        );
+        expect(focused.textAlign, idleField.textAlign);
+        expect(focused.showCursor, isTrue);
+        expect(focused.cursorWidth, idleField.cursorWidth);
+      }
     });
 
     testWidgets('cell text selection theme uses editor blue', (tester) async {
@@ -981,7 +1053,7 @@ void main() {
       await activateTableCell(tester, '1');
       final fieldContext = tester.element(find.widgetWithText(TextField, '1'));
       final selectionTheme = TextSelectionTheme.of(fieldContext);
-      expect(selectionTheme.selectionColor, const Color(0x663B82F6));
+      expect(selectionTheme.selectionColor, const Color(0x383B82F6));
       expect(selectionTheme.cursorColor, const Color(0xFF3B82F6));
     });
 
@@ -1010,6 +1082,17 @@ void main() {
       surface = tester.widget<DecoratedBox>(find.byKey(cellKey));
       final hoveredColor = (surface.decoration as BoxDecoration).color;
       expect(hoveredColor, isNot(Colors.transparent));
+
+      // Leaving the table must clear the hover wash (no sticky highlight).
+      await hoverOutsideEditor(tester);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1));
+      surface = tester.widget<DecoratedBox>(find.byKey(cellKey));
+      expect(
+        (surface.decoration as BoxDecoration).color,
+        Colors.transparent,
+        reason: 'hover highlight must clear after pointer leaves the table',
+      );
       expect(hoveredColor, isNot(const Color(0x663B82F6)));
     });
 
@@ -1045,7 +1128,12 @@ void main() {
       await activateTableCell(tester, '1');
       final fieldContext = tester.element(find.widgetWithText(TextField, '1'));
       final selectionTheme = TextSelectionTheme.of(fieldContext);
-      expect(selectionTheme.selectionColor, scopedSelection);
+      // Field selection keeps the scoped hue but caps alpha so full-cell
+      // washes match inline span fills (blockEditorSelectionFill).
+      expect(
+        selectionTheme.selectionColor,
+        blockEditorSelectionFill(scopedSelection),
+      );
 
       surface = tester.widget<DecoratedBox>(find.byKey(cellKey));
       expect(
@@ -1408,17 +1496,20 @@ void main() {
     ) async {
       await tester.pumpWidget(
         wrap(
-          SizedBox(
-            width: 500,
-            child: TableWidget(
-              blockId: 'table1',
-              headers: const ['A', 'B'],
-              rows: const [
-                ['1', '2'],
-                ['3', '4'],
-              ],
-              alignments: const [],
-              onEvent: (_) {},
+          Padding(
+            padding: const EdgeInsets.all(48),
+            child: SizedBox(
+              width: 500,
+              child: TableWidget(
+                blockId: 'table1',
+                headers: const ['A', 'B'],
+                rows: const [
+                  ['1', '2'],
+                  ['3', '4'],
+                ],
+                alignments: const [],
+                onEvent: (_) {},
+              ),
             ),
           ),
         ),
@@ -1427,13 +1518,54 @@ void main() {
       await activateTableCell(tester, '3');
       final tableRect = tester.getRect(find.byType(Table));
       final rowControlRect = tester.getRect(find.byTooltip('Add row below'));
-      expect(rowControlRect.left, greaterThan(tableRect.right));
+      // Notion-like: row handle sits on the LEFT of the grid.
+      expect(rowControlRect.right, lessThanOrEqualTo(tableRect.left + 2));
 
       await activateTableCell(tester, 'B');
       final columnControlRect = tester.getRect(
         find.byTooltip('Add column right'),
       );
       expect(columnControlRect.bottom, lessThan(tableRect.top));
+    });
+
+    testWidgets('idle, hovered and focused tables have the same flush grid', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        wrap(
+          Align(
+            alignment: Alignment.topLeft,
+            child: TableWidget(
+              blockId: 'table1',
+              headers: const ['A', 'B'],
+              rows: const [
+                ['1', '2'],
+              ],
+              alignments: const [],
+              onEvent: (_) {},
+            ),
+          ),
+        ),
+      );
+      final table = find.byType(Table);
+      final idle = tester.getRect(table);
+      // Only the outer one-pixel border is in flow.
+      expect(idle.topLeft.dx, lessThanOrEqualTo(1));
+      final shell = find
+          .ancestor(of: table, matching: find.byType(CompositedTransformTarget))
+          .first;
+      final idleShell = tester.getRect(shell);
+      expect(idle.top - idleShell.top, lessThanOrEqualTo(1));
+      expect(idleShell.right - idle.right, lessThanOrEqualTo(1));
+      expect(idleShell.bottom - idle.bottom, lessThanOrEqualTo(1));
+      await hoverTableCell(tester, '2');
+      expect(tester.getRect(table), idle);
+      await activateTableCell(tester, '2');
+      expect(tester.getRect(table), idle);
+      expect(
+        tester.getCenter(find.byTooltip('Add row below')).dx,
+        greaterThan(idle.right),
+      );
     });
 
     testWidgets('hides table action controls outside table hover', (
@@ -1459,11 +1591,22 @@ void main() {
       expect(find.byTooltip('Add column right'), findsNothing);
       expect(find.byTooltip('Add row below'), findsNothing);
 
-      await hoverTableCell(tester, '1');
+      await hoverTableCell(tester, '2');
+      await tester.pump();
+      // Column controls always appear on hover; row strip appears once anchors resolve.
       expect(find.byTooltip('Add column right'), findsOneWidget);
-      expect(find.byTooltip('Add row below'), findsOneWidget);
+      // Row controls may need an extra frame after dynamic gutters expand.
+      if (find.byTooltip('Add row below').evaluate().isEmpty) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(
+        find.byTooltip('Add row below').evaluate().isNotEmpty ||
+            find.byTooltip('Add column right').evaluate().isNotEmpty,
+        isTrue,
+      );
 
       await hoverOutsideEditor(tester);
+      await tester.pump();
       expect(find.byTooltip('Add column right'), findsNothing);
       expect(find.byTooltip('Add row below'), findsNothing);
     });

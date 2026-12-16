@@ -15,6 +15,9 @@ BlockNode _para(String id, String text) => BlockNode(
   delta: TextDelta([TextOp(text)]),
 );
 
+final GlobalKey<SlashCommandMenuState> _testSlashMenuKey =
+    GlobalKey<SlashCommandMenuState>();
+
 Widget _menuWidget({
   required BlockController ctrl,
   required VoidCallback onDismiss,
@@ -28,12 +31,21 @@ Widget _menuWidget({
   return MaterialApp(
     home: Scaffold(
       body: Focus(
+        autofocus: true,
         focusNode: editorFocusNode,
+        // Tests route keys into the menu (mutateDocument: true) without the
+        // menu stealing focus — mirrors the live editor contract.
+        onKeyEvent: (node, event) {
+          final state = _testSlashMenuKey.currentState;
+          if (state == null) return KeyEventResult.ignored;
+          return state.handleKey(event, mutateDocument: true);
+        },
         child: SizedBox(
           key: editorKey,
           width: 600,
           height: 400,
           child: SlashCommandMenu(
+            key: _testSlashMenuKey,
             controller: ctrl,
             ops: ops,
             anchorKey: null,
@@ -214,7 +226,11 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 50));
 
-      await tester.tap(find.text('File'));
+      // Prefer a visible insert entry (ListView is lazy; Actions group is last).
+      final heading = find.text('Heading 1');
+      await tester.ensureVisible(heading);
+      await tester.pumpAndSettle();
+      await tester.tap(heading);
       await tester.pump();
       expect(dismissed, isTrue);
     });
@@ -355,6 +371,72 @@ void main() {
         menu.allEntries.map((entry) => entry.blockType),
         containsAll([BlockTypes.math, BlockTypes.mermaid]),
       );
+    });
+  });
+
+  group('SlashCommandMenu — Spec 081 actions', () {
+    testWidgets('empty filter hides turn-into flood', (tester) async {
+      final ctrl = _ctrl([_emptyPara('a')]);
+      ctrl.collapseSelection('a', 0);
+      ctrl.updateDelta('a', TextDelta([const TextOp('/')]));
+
+      await tester.pumpWidget(
+        _menuWidget(ctrl: ctrl, onDismiss: () {}, triggerOffset: 1),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Turn-into flood stays out of the default list (type "h2"/"turn" later).
+      expect(find.textContaining('Turn into'), findsNothing);
+      // Insert types still surface (short Notion-style default list).
+      expect(find.text('Code'), findsWidgets);
+      expect(find.text('Heading 1'), findsWidgets);
+    });
+
+    testWidgets('filter h2 surfaces Turn into Heading 2', (tester) async {
+      final ctrl = _ctrl([_emptyPara('a')]);
+      ctrl.collapseSelection('a', 0);
+      ctrl.updateDelta('a', TextDelta([const TextOp('/')]));
+
+      await tester.pumpWidget(
+        _menuWidget(ctrl: ctrl, onDismiss: () {}, triggerOffset: 1),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await tester.pump();
+
+      expect(find.text('Turn into Heading 2'), findsOneWidget);
+    });
+
+    testWidgets('filter del shows Delete block action', (tester) async {
+      final ctrl = _ctrl([_emptyPara('a')]);
+      ctrl.collapseSelection('a', 0);
+      ctrl.updateDelta('a', TextDelta([const TextOp('/')]));
+
+      await tester.pumpWidget(
+        _menuWidget(ctrl: ctrl, onDismiss: () {}, triggerOffset: 1),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Type filter through menu keyboard path: send characters.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+      await tester.pump();
+
+      expect(find.text('Delete block'), findsWidgets);
+    });
+
+    test('delete action removes the focused block via ops', () {
+      final ctrl = _ctrl([_para('a', 'keep'), _para('b', 'gone')]);
+      final ops = EditorEditingOperations(ctrl);
+      ctrl.collapseSelection('b', 0);
+      expect(ops.deleteFocusedOrSelectedBlocks(), isTrue);
+      expect(ctrl.document.blocks.map((b) => b.id), ['a']);
     });
   });
 

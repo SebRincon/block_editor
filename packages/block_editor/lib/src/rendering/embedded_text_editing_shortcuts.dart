@@ -88,6 +88,80 @@ KeyEventResult handleEmbeddedTextEditingShortcut(
     return KeyEventResult.handled;
   }
 
+  // Option/Ctrl+Backspace/Delete → delete word; Cmd+Backspace/Delete → line.
+  if (!shiftPressed &&
+      (key == LogicalKeyboardKey.backspace ||
+          key == LogicalKeyboardKey.delete)) {
+    final text = controller.text;
+    final value = controller.value;
+    final selection = value.selection;
+    if (!selection.isValid) return KeyEventResult.ignored;
+
+    if (!selection.isCollapsed) {
+      final start = selection.start;
+      final end = selection.end;
+      final next = text.replaceRange(start, end, '');
+      controller.value = value.copyWith(
+        text: next,
+        selection: TextSelection.collapsed(offset: start),
+        composing: TextRange.empty,
+      );
+      onTextChanged?.call(next);
+      return KeyEventResult.handled;
+    }
+
+    final offset = selection.extentOffset.clamp(0, text.length);
+    if (wordPressed && !primaryPressed) {
+      if (key == LogicalKeyboardKey.backspace) {
+        if (offset == 0) return KeyEventResult.ignored;
+        final start = _previousWordBoundary(text, offset);
+        final next = text.replaceRange(start, offset, '');
+        controller.value = value.copyWith(
+          text: next,
+          selection: TextSelection.collapsed(offset: start),
+          composing: TextRange.empty,
+        );
+        onTextChanged?.call(next);
+        return KeyEventResult.handled;
+      }
+      if (offset >= text.length) return KeyEventResult.ignored;
+      final end = _nextWordBoundary(text, offset);
+      final next = text.replaceRange(offset, end, '');
+      controller.value = value.copyWith(
+        text: next,
+        selection: TextSelection.collapsed(offset: offset),
+        composing: TextRange.empty,
+      );
+      onTextChanged?.call(next);
+      return KeyEventResult.handled;
+    }
+
+    if (primaryPressed && !altPressed) {
+      if (key == LogicalKeyboardKey.backspace) {
+        if (offset == 0) return KeyEventResult.ignored;
+        final start = _lineStart(text, offset);
+        final next = text.replaceRange(start, offset, '');
+        controller.value = value.copyWith(
+          text: next,
+          selection: TextSelection.collapsed(offset: start),
+          composing: TextRange.empty,
+        );
+        onTextChanged?.call(next);
+        return KeyEventResult.handled;
+      }
+      if (offset >= text.length) return KeyEventResult.ignored;
+      final end = _lineEnd(text, offset);
+      final next = text.replaceRange(offset, end, '');
+      controller.value = value.copyWith(
+        text: next,
+        selection: TextSelection.collapsed(offset: offset),
+        composing: TextRange.empty,
+      );
+      onTextChanged?.call(next);
+      return KeyEventResult.handled;
+    }
+  }
+
   // Escape exits the embedded field so the root block editor can reclaim
   // focus (table cells, code fences, mermaid/math source panes).
   if (!primaryPressed &&

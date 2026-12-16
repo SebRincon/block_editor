@@ -217,6 +217,47 @@ void main() {
       expect(controller.document.blocks.first.id, originalId);
     });
 
+    test('undo restores selection captured before the edit', () {
+      final id = controller.document.blocks.first.id;
+      controller.collapseSelection(id, 0);
+      controller.updateDelta(id, TextDelta.fromPlainText('hi'));
+      controller.collapseSelection(id, 2);
+      controller.undo();
+      final sel = controller.selection;
+      expect(sel, isA<CollapsedSelection>());
+      expect((sel as CollapsedSelection).point.offset, 0);
+      expect(controller.document.findById(id)!.delta?.plainText ?? '', isEmpty);
+    });
+
+    test('typing coalesce keeps one undo step for rapid updateDelta', () {
+      final id = controller.document.blocks.first.id;
+      controller.collapseSelection(id, 0);
+      controller.updateDelta(id, TextDelta.fromPlainText('h'));
+      controller.updateDelta(id, TextDelta.fromPlainText('he'));
+      controller.updateDelta(id, TextDelta.fromPlainText('hel'));
+      controller.undo();
+      expect(controller.document.findById(id)!.delta?.plainText ?? '', isEmpty);
+      expect(controller.canUndo, isFalse);
+    });
+
+    test('undo restores the pre-edit snapshot (not an older stack entry)', () {
+      final id = controller.document.blocks.first.id;
+      controller.collapseSelection(id, 0);
+      controller.updateDelta(id, TextDelta.fromPlainText('one'));
+      // Force a new undo step (no typing coalesce).
+      controller.update(
+        id,
+        controller.document
+            .findById(id)!
+            .copyWith(delta: TextDelta.fromPlainText('two')),
+      );
+      expect(controller.document.findById(id)!.delta!.plainText, 'two');
+      controller.undo();
+      expect(controller.document.findById(id)!.delta!.plainText, 'one');
+      controller.undo();
+      expect(controller.document.findById(id)!.delta?.plainText ?? '', isEmpty);
+    });
+
     test('redo re-applies undone mutation', () {
       controller.append(paragraph(id: 'added'));
       controller.undo();

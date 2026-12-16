@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:block_editor/block_editor.dart';
+import 'embedded_document_editing.dart';
 import 'embedded_text_editing_shortcuts.dart';
 import 'editor_span_builder.dart';
 import 'source_syntax_highlighter.dart';
@@ -23,9 +24,11 @@ InputDecoration _embeddedTextFieldDecoration({
   EdgeInsetsGeometry contentPadding = EdgeInsets.zero,
   String? hintText,
   TextStyle? hintStyle,
+  bool isCollapsed = false,
 }) {
   return InputDecoration(
     isDense: true,
+    isCollapsed: isCollapsed,
     filled: false,
     fillColor: Colors.transparent,
     hoverColor: Colors.transparent,
@@ -44,6 +47,70 @@ InputDecoration _embeddedTextFieldDecoration({
 double _textLineHeight(TextStyle style) {
   final fontSize = style.fontSize ?? 16;
   return fontSize * (style.height ?? 1.0);
+}
+
+/// Longest single-line width of [text] under [style] (for shrink-wrapping cards).
+/// Measures the longest line width for shrink-wrapped block surfaces.
+///
+/// Large fences: pick the longest lines by character length first (cheap),
+/// then run [TextPainter] only on a small candidate set. Caps work on
+/// promote frames after deferred scroll.
+double measureLongestLineWidth(
+  String text,
+  TextStyle style, {
+  int maxLinesToMeasure = 24,
+}) {
+  if (text.isEmpty) {
+    final painter = TextPainter(
+      text: TextSpan(text: ' ', style: style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    return painter.width;
+  }
+  final lines = text.split('\n');
+  // Rank by UTF-16 length — good enough for monospace-ish fence width.
+  final ranked = List<int>.generate(lines.length, (i) => i)
+    ..sort((a, b) => lines[b].length.compareTo(lines[a].length));
+  final take = math.min(maxLinesToMeasure, ranked.length);
+  var maxWidth = 0.0;
+  for (var i = 0; i < take; i++) {
+    final line = lines[ranked[i]];
+    final painter = TextPainter(
+      text: TextSpan(text: line.isEmpty ? ' ' : line, style: style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    if (painter.width > maxWidth) maxWidth = painter.width;
+  }
+  return maxWidth;
+}
+
+/// Pins a decorated block surface to [preferredWidth] (capped by parent max),
+/// instead of stretching the full document column.
+///
+/// Prefer a pre-measured width over [IntrinsicWidth] — many block surfaces
+/// embed [TextField]/[LayoutBuilder], which cannot report intrinsics.
+Widget contentWidthBlockSurface({
+  required Widget child,
+  required double preferredWidth,
+  AlignmentGeometry alignment = AlignmentDirectional.centerStart,
+  double minWidth = 120,
+}) {
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final width = math.min(
+        math.max(minWidth, preferredWidth),
+        constraints.maxWidth,
+      );
+      // Fill the list row (Expanded gives full width) but pin the card to the
+      // start edge so shrink-wrapped surfaces left-align with prose.
+      return Align(
+        alignment: alignment,
+        child: SizedBox(width: width, child: child),
+      );
+    },
+  );
 }
 
 TextStyle _sourceEditorTextStyle(
@@ -156,6 +223,27 @@ Widget _offsetMarker(double dy, Widget child) {
   if (dy == 0) return child;
   return Transform.translate(offset: Offset(0, dy), child: child);
 }
+
+/// Resolves the caret offset for a tap at [globalPosition] over the rich text
+/// rendered under `key`.
+///
+/// Exposed so block widgets outside this library (toggle summaries, custom
+/// plugins) can host editor-driven text lines with a working caret.
+({int offset, TextAffinity affinity}) resolveBlockTapOffset({
+  required GlobalKey textKey,
+  required Offset globalPosition,
+  required TextDelta delta,
+  required TextStyle baseStyle,
+  Map<String, String> variables = const {},
+  TextAlign textAlign = TextAlign.left,
+}) => _resolveOffset(
+  textKey,
+  globalPosition,
+  delta,
+  baseStyle,
+  variables,
+  textAlign,
+);
 
 ({int offset, TextAffinity affinity}) _resolveOffset(
   GlobalKey key,
@@ -271,11 +359,24 @@ class _ParagraphWidgetState extends State<ParagraphWidget> {
   @override
   Widget build(BuildContext context) {
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+    final editorTheme = BlockEditorThemeData.fromContext(context);
     final baseStyle = markdownTheme.paragraphStyle;
     final textAlign = _textAlignForAttributes(widget.attributes);
+    final isEmpty = widget.delta.plainText.isEmpty;
+    final readOnly = BlockEditorScope.maybeOf(context)?.readOnly ?? false;
+    // Notion-style: only the *focused* empty paragraph shows the slash hint.
+    // Showing it on every blank line (after Enter) clutters the surface and
+    // reads as "hints instead of clean new lines".
+    final isFocusedEmpty =
+        isEmpty &&
+        !readOnly &&
+        widget.selection is CollapsedSelection &&
+        (widget.selection as CollapsedSelection).point.blockId ==
+            widget.blockId;
     return MouseRegion(
       cursor: SystemMouseCursors.text,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTapDown: (details) {
           final position = _resolveOffset(
             _textKey,
@@ -295,13 +396,36 @@ class _ParagraphWidgetState extends State<ParagraphWidget> {
         },
         child: SizedBox(
           width: double.infinity,
-          child: RichTextRenderer(
-            key: _textKey,
-            delta: widget.delta,
-            blockId: widget.blockId,
-            selection: widget.selection,
-            baseStyle: baseStyle,
-            textAlign: textAlign,
+          // Keep a line-box height for empty paragraphs so taps hit.
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight:
+                  (baseStyle.fontSize ?? 16) * (baseStyle.height ?? 1.58),
+            ),
+            child: Stack(
+              alignment: AlignmentDirectional.centerStart,
+              children: [
+                if (isFocusedEmpty)
+                  IgnorePointer(
+                    child: Text(
+                      "Type '/' for commands",
+                      style: baseStyle.copyWith(
+                        color: editorTheme.mutedForeground.withValues(
+                          alpha: 0.55,
+                        ),
+                      ),
+                    ),
+                  ),
+                RichTextRenderer(
+                  key: _textKey,
+                  delta: widget.delta,
+                  blockId: widget.blockId,
+                  selection: widget.selection,
+                  baseStyle: baseStyle,
+                  textAlign: textAlign,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1189,7 +1313,7 @@ class _Checkbox extends StatelessWidget {
       width: 18,
       height: 18,
       decoration: BoxDecoration(
-        border: Border.all(color: editorTheme.border, width: 1.5),
+        border: Border.all(color: editorTheme.border, width: 1),
         borderRadius: BorderRadius.circular(editorTheme.radiusXs),
         color: checked ? editorTheme.primary : null,
       ),
@@ -1241,6 +1365,7 @@ class _QuoteWidgetState extends State<QuoteWidget> {
     return MouseRegion(
       cursor: SystemMouseCursors.text,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTapDown: (details) {
           final position = _resolveOffset(
             _textKey,
@@ -1257,20 +1382,29 @@ class _QuoteWidgetState extends State<QuoteWidget> {
             ),
           );
         },
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border(
-              left: BorderSide(color: markdownTheme.quoteBorder, width: 3),
+        child: contentWidthBlockSurface(
+          preferredWidth:
+              measureLongestLineWidth(
+                widget.delta.plainText.isEmpty ? ' ' : widget.delta.plainText,
+                baseStyle,
+              ) +
+              20,
+          minWidth: 80,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: markdownTheme.quoteBorder, width: 3),
+              ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.only(left: 12),
-            child: RichTextRenderer(
-              key: _textKey,
-              delta: widget.delta,
-              blockId: widget.blockId,
-              selection: widget.selection,
-              baseStyle: baseStyle,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: RichTextRenderer(
+                key: _textKey,
+                delta: widget.delta,
+                blockId: widget.blockId,
+                selection: widget.selection,
+                baseStyle: baseStyle,
+              ),
             ),
           ),
         ),
@@ -1297,7 +1431,19 @@ class DividerWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
-    return Divider(height: 1, thickness: 1, color: editorTheme.border);
+    // Taller hit target so a click can land the (whole-block) cursor on the
+    // divider; the painted rule stays 1px.
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => onEvent(TapEvent(blockId: blockId, offset: 0)),
+      child: SizedBox(
+        height: 9,
+        width: double.infinity,
+        child: Center(
+          child: Divider(height: 1, thickness: 1, color: editorTheme.border),
+        ),
+      ),
+    );
   }
 }
 
@@ -1405,6 +1551,11 @@ class _PreviewSourceBlock extends StatefulWidget {
 class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.blockId,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
   bool _splitPreviewActive = false;
@@ -1427,7 +1578,12 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
     );
     _focusNode = FocusNode(
       onKeyEvent: (_, event) =>
-          handleEmbeddedTextEditingShortcut(_controller, event),
+          _documentEditing.historyKey(event) ??
+          handleEmbeddedTextEditingShortcut(
+            _controller,
+            event,
+            onTextChanged: _handleChanged,
+          ),
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -1435,18 +1591,16 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   @override
   void didUpdateWidget(covariant _PreviewSourceBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextSource = widget.delta.plainText;
-    if (!_focusNode.hasFocus && nextSource != _controller.text) {
-      _controller.text = nextSource;
-    }
+    if (widget.delta != oldWidget.delta) _documentEditing.sync(nextSource);
   }
 
   @override
@@ -1454,6 +1608,7 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -1532,144 +1687,182 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
       );
     }
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: markdownTheme.codeBlockBackground,
-        borderRadius: BorderRadius.all(Radius.circular(editorTheme.radiusMd)),
-        border: Border.all(color: markdownTheme.codeBlockBorder),
-      ),
-      child: Padding(
-        padding: markdownTheme.scaleSurfaceInsets(
-          const EdgeInsets.fromLTRB(14, 10, 14, 14),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: editorTheme.background.withValues(alpha: 0.66),
-                  border: Border.all(
-                    color: markdownTheme.codeBlockBorder.withValues(
-                      alpha: 0.72,
-                    ),
-                  ),
-                  borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+    final sourceWidth = measureLongestLineWidth(
+      _source.isEmpty ? widget.emptyText : _source,
+      textStyle,
+    );
+    // Diagrams need a usable canvas; math/source cards hug content more tightly.
+    final comfortMin = widget.label == 'mermaid' ? 520.0 : 220.0;
+
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final maxW =
+            outerConstraints.maxWidth.isFinite && outerConstraints.maxWidth > 0
+            ? outerConstraints.maxWidth
+            : 800.0;
+        // Mermaid: prefer wide enough for side-by-side edit/preview when room.
+        final target = widget.label == 'mermaid'
+            ? math.max(comfortMin, math.min(maxW, 720.0))
+            : math.max(sourceWidth + 48, comfortMin);
+        final preferred = math.min(maxW, target).toDouble();
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: SizedBox(
+            width: preferred,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: markdownTheme.codeBlockBackground,
+                borderRadius: BorderRadius.all(
+                  Radius.circular(editorTheme.radiusMd),
                 ),
-                child: Padding(
-                  padding: markdownTheme.scaleSurfaceInsets(
-                    const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  ),
-                  child: Text(
-                    widget.label,
-                    style: _sourceLabelTextStyle(
-                      textStyle,
-                      markdownTheme.codeBlockMutedForeground,
+                border: Border.all(color: markdownTheme.codeBlockBorder),
+              ),
+              child: Padding(
+                padding: markdownTheme.scaleSurfaceInsets(
+                  const EdgeInsets.fromLTRB(14, 10, 14, 14),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: editorTheme.background.withValues(alpha: 0.66),
+                          border: Border.all(
+                            color: markdownTheme.codeBlockBorder.withValues(
+                              alpha: 0.72,
+                            ),
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            editorTheme.radiusSm,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: markdownTheme.scaleSurfaceInsets(
+                            const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                          ),
+                          child: Text(
+                            widget.label,
+                            style: _sourceLabelTextStyle(
+                              textStyle,
+                              markdownTheme.codeBlockMutedForeground,
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                    SizedBox(height: markdownTheme.scaleSurfaceDimension(8)),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      clipBehavior: Clip.none,
+                      child: splitPreview
+                          ? LayoutBuilder(
+                              builder: (context, constraints) {
+                                final preview = widget.previewBuilder(
+                                  context,
+                                  source,
+                                  textStyle,
+                                );
+                                final editor = SizedBox(
+                                  key: ValueKey(
+                                    'block-editor-source-editor-${widget.blockId}',
+                                  ),
+                                  height: splitPanelHeight,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: editorTheme.background.withValues(
+                                        alpha: 0.48,
+                                      ),
+                                      border: Border.all(
+                                        color: markdownTheme.codeBlockBorder
+                                            .withValues(alpha: 0.62),
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        editorTheme.radiusSm,
+                                      ),
+                                    ),
+                                    child: Padding(
+                                      padding: markdownTheme.scaleSurfaceInsets(
+                                        const EdgeInsets.all(10),
+                                      ),
+                                      child: sourceEditor(
+                                        style: textStyle,
+                                        showCursor: true,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                                final boundedPreview = SizedBox(
+                                  key: ValueKey(
+                                    'block-editor-source-preview-${widget.blockId}',
+                                  ),
+                                  height: splitPanelHeight,
+                                  child: preview,
+                                );
+                                // Prefer side-by-side once there is room for two panels
+                                // (account for outer card padding reducing maxWidth).
+                                if (constraints.maxWidth < 560) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      editor,
+                                      SizedBox(
+                                        height: markdownTheme
+                                            .scaleSurfaceDimension(10),
+                                      ),
+                                      boundedPreview,
+                                    ],
+                                  );
+                                }
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(child: editor),
+                                    const SizedBox(width: 10),
+                                    Expanded(child: boundedPreview),
+                                  ],
+                                );
+                              },
+                            )
+                          : Stack(
+                              alignment: Alignment.topLeft,
+                              children: [
+                                if (!readOnly)
+                                  sourceEditor(
+                                    style: showPreview
+                                        ? hiddenStyle
+                                        : textStyle,
+                                    showCursor: !showPreview,
+                                  ),
+                                if (showPreview)
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: readOnly ? null : _focusSource,
+                                    child: widget.previewBuilder(
+                                      context,
+                                      source,
+                                      textStyle,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            SizedBox(height: markdownTheme.scaleSurfaceDimension(8)),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
-              clipBehavior: Clip.none,
-              child: splitPreview
-                  ? LayoutBuilder(
-                      builder: (context, constraints) {
-                        final preview = widget.previewBuilder(
-                          context,
-                          source,
-                          textStyle,
-                        );
-                        final editor = SizedBox(
-                          key: ValueKey(
-                            'block-editor-source-editor-${widget.blockId}',
-                          ),
-                          height: splitPanelHeight,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: editorTheme.background.withValues(
-                                alpha: 0.48,
-                              ),
-                              border: Border.all(
-                                color: markdownTheme.codeBlockBorder.withValues(
-                                  alpha: 0.62,
-                                ),
-                              ),
-                              borderRadius: BorderRadius.circular(
-                                editorTheme.radiusSm,
-                              ),
-                            ),
-                            child: Padding(
-                              padding: markdownTheme.scaleSurfaceInsets(
-                                const EdgeInsets.all(10),
-                              ),
-                              child: sourceEditor(
-                                style: textStyle,
-                                showCursor: true,
-                              ),
-                            ),
-                          ),
-                        );
-                        final boundedPreview = SizedBox(
-                          key: ValueKey(
-                            'block-editor-source-preview-${widget.blockId}',
-                          ),
-                          height: splitPanelHeight,
-                          child: preview,
-                        );
-                        if (constraints.maxWidth < 720) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              editor,
-                              SizedBox(
-                                height: markdownTheme.scaleSurfaceDimension(10),
-                              ),
-                              boundedPreview,
-                            ],
-                          );
-                        }
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: editor),
-                            const SizedBox(width: 10),
-                            Expanded(child: boundedPreview),
-                          ],
-                        );
-                      },
-                    )
-                  : Stack(
-                      alignment: Alignment.topLeft,
-                      children: [
-                        if (!readOnly)
-                          sourceEditor(
-                            style: showPreview ? hiddenStyle : textStyle,
-                            showCursor: !showPreview,
-                          ),
-                        if (showPreview)
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: readOnly ? null : _focusSource,
-                            child: widget.previewBuilder(
-                              context,
-                              source,
-                              textStyle,
-                            ),
-                          ),
-                      ],
-                    ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -2152,22 +2345,49 @@ class _MathPreview extends StatelessWidget {
         ),
       );
     }
+    final displaySize = (style.fontSize ?? 16) * 1.35;
     return Center(
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Math.tex(
-          mathSource,
-          mathStyle: MathStyle.display,
-          textStyle: style.copyWith(
-            fontFamily: null,
-            fontFamilyFallback: null,
-            fontSize: 20,
-            color: markdownTheme.codeBlockForeground,
-          ),
-          onErrorFallback: (error) => _MathErrorPreview(
-            source: mathSource,
-            message: error.messageWithType,
-            style: style,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Math.tex(
+            mathSource,
+            mathStyle: MathStyle.display,
+            textStyle: TextStyle(
+              fontSize: displaySize.clamp(18.0, 28.0),
+              color: markdownTheme.codeBlockForeground,
+              height: 1.2,
+            ),
+            onErrorFallback: (error) {
+              // Retry once with common Markdown/KaTeX → TeX normalizations.
+              final retry = _softNormalizeMath(mathSource);
+              if (retry != mathSource) {
+                try {
+                  return Math.tex(
+                    retry,
+                    mathStyle: MathStyle.display,
+                    textStyle: TextStyle(
+                      fontSize: displaySize.clamp(18.0, 28.0),
+                      color: markdownTheme.codeBlockForeground,
+                      height: 1.2,
+                    ),
+                    onErrorFallback: (inner) => _MathErrorPreview(
+                      source: mathSource,
+                      message: inner.messageWithType,
+                      style: style,
+                    ),
+                  );
+                } catch (_) {
+                  // fall through
+                }
+              }
+              return _MathErrorPreview(
+                source: mathSource,
+                message: error.messageWithType,
+                style: style,
+              );
+            },
           ),
         ),
       ),
@@ -2185,7 +2405,24 @@ String _normalizedMathSource(String source) {
       trimmed.length > 1) {
     trimmed = trimmed.substring(1, trimmed.length - 1).trim();
   }
-  return trimmed;
+  // Strip a single outer \( … \) / \[ … \] pair if present.
+  if ((trimmed.startsWith(r'\[') && trimmed.endsWith(r'\]')) ||
+      (trimmed.startsWith(r'\(') && trimmed.endsWith(r'\)'))) {
+    trimmed = trimmed.substring(2, trimmed.length - 2).trim();
+  }
+  return _softNormalizeMath(trimmed);
+}
+
+/// Light TeX normalizations for common Markdown-authoring quirks.
+String _softNormalizeMath(String source) {
+  var s = source.trim();
+  // Collapse accidental double backslashes from over-escaped MD.
+  s = s.replaceAll(r'\\,', r'\,');
+  s = s.replaceAll(r'\\;', r'\;');
+  s = s.replaceAll(r'\\ ', r'\ ');
+  // Prefer standard frac form if someone wrote latex-like without backslash.
+  // (No-op for already-correct sources.)
+  return s;
 }
 
 class _MathErrorPreview extends StatelessWidget {
@@ -2293,10 +2530,14 @@ class _MermaidPreview extends StatelessWidget {
                   return SizedBox(
                     width: width,
                     height: diagram.height,
-                    child: CustomPaint(
-                      painter: _MermaidDiagramPainter(
-                        diagram: diagram,
-                        spec: paintSpec,
+                    // Belt: canvas drawing must never escape the panel even
+                    // if a future layout misjudges its bounds.
+                    child: ClipRect(
+                      child: CustomPaint(
+                        painter: _MermaidDiagramPainter(
+                          diagram: diagram,
+                          spec: paintSpec,
+                        ),
                       ),
                     ),
                   );
@@ -2361,6 +2602,22 @@ class _MermaidSourceFallback extends StatelessWidget {
   }
 }
 
+/// Test hook — parsed flow node labels, edge count, and canvas height for a
+/// mermaid [source] (labels paint on canvas, so widget finders can't see
+/// them).
+@visibleForTesting
+(List<String> nodeLabels, int edgeCount, double height)? debugParseMermaidFlow(
+  String source,
+) {
+  final diagram = _MermaidDiagramParser.parse(source);
+  if (diagram is! _MermaidFlowDiagram) return null;
+  return (
+    [for (final node in diagram.nodes) node.label],
+    diagram.edges.length,
+    diagram.height,
+  );
+}
+
 class _MermaidDiagramParser {
   const _MermaidDiagramParser._();
 
@@ -2401,16 +2658,30 @@ class _MermaidDiagramParser {
       }
     }
 
+    // Structural keywords must never become nodes ("subgraph"/"end" boxes).
+    // Nodes declared inside subgraphs still parse; only the container syntax
+    // itself is skipped (grouping frames are not painted).
+    final keywordLine = RegExp(
+      r'^(?:subgraph\b|end$|direction\b|classDef\b|class\b|style\b'
+      r'|linkStyle\b|click\b|accTitle\b|accDescr\b)',
+      caseSensitive: false,
+    );
+
     for (final line in lines.skip(1)) {
-      final edge = _parseFlowEdge(line);
-      if (edge != null) {
-        addNode(edge.from);
-        addNode(edge.to);
-        edges.add(edge);
+      final normalized = line.replaceAll(';', '').trim();
+      if (normalized.isEmpty || keywordLine.hasMatch(normalized)) continue;
+
+      final lineEdges = _parseFlowEdges(normalized);
+      if (lineEdges.isNotEmpty) {
+        for (final edge in lineEdges) {
+          addNode(edge.from);
+          addNode(edge.to);
+          edges.add(edge);
+        }
         continue;
       }
 
-      final node = _parseFlowNode(line.replaceAll(';', ''));
+      final node = _parseFlowNode(normalized);
       if (node != null) addNode(node);
     }
 
@@ -2423,21 +2694,29 @@ class _MermaidDiagramParser {
     );
   }
 
-  static _MermaidFlowEdge? _parseFlowEdge(String line) {
-    final trimmed = line.replaceAll(';', '').trim();
-    final match = RegExp(
-      r'^(.+?)\s*(?:-->|---|==>|-.->|--x|--o)\s*(?:\|([^|]+)\|\s*)?(.+?)$',
-    ).firstMatch(trimmed);
-    if (match == null) return null;
+  /// Parses a full edge line, including chains: `A --> B --> C` yields two
+  /// edges (the old single-match regex silently dropped every hop after the
+  /// first, orphaning the tail nodes).
+  static List<_MermaidFlowEdge> _parseFlowEdges(String line) {
+    final parts = line.split(RegExp(r'\s*(?:-->|---|==>|-\.->|--x|--o)\s*'));
+    if (parts.length < 2) return const [];
 
-    final from = _parseFlowNode(match.group(1) ?? '');
-    final to = _parseFlowNode(match.group(3) ?? '');
-    if (from == null || to == null) return null;
-    return _MermaidFlowEdge(
-      from: from,
-      to: to,
-      label: _cleanMermaidLabel(match.group(2) ?? ''),
-    );
+    final edges = <_MermaidFlowEdge>[];
+    var from = _parseFlowNode(parts.first);
+    for (var i = 1; i < parts.length; i++) {
+      var part = parts[i].trim();
+      var label = '';
+      final labelMatch = RegExp(r'^\|([^|]+)\|\s*').firstMatch(part);
+      if (labelMatch != null) {
+        label = _cleanMermaidLabel(labelMatch.group(1)!);
+        part = part.substring(labelMatch.end).trim();
+      }
+      final to = _parseFlowNode(part);
+      if (from == null || to == null) break;
+      edges.add(_MermaidFlowEdge(from: from, to: to, label: label));
+      from = to;
+    }
+    return edges;
   }
 
   static _MermaidFlowNode? _parseFlowNode(String token) {
@@ -2596,12 +2875,20 @@ class _MermaidFlowDiagram implements _MermaidDiagram {
 
   @override
   double get height {
-    final levelCount = _levels().values.fold<int>(
-      1,
-      (maxLevel, level) => math.max(maxLevel, level + 1),
-    );
-    final base = direction == Axis.vertical ? 72.0 : 62.0;
-    return math.max(158.0, base + levelCount * 72.0);
+    final levels = _levels();
+    final groupSizes = <int, int>{};
+    for (final node in nodes) {
+      final level = levels[node.id] ?? 0;
+      groupSizes[level] = (groupSizes[level] ?? 0) + 1;
+    }
+    if (direction == Axis.vertical) {
+      final levelCount = math.max(1, groupSizes.length);
+      return math.max(158.0, 72.0 + levelCount * 72.0);
+    }
+    // Horizontal: the tallest stacked column decides — sizing by column
+    // COUNT let deep columns paint past the canvas bottom.
+    final maxGroup = groupSizes.values.fold<int>(1, math.max);
+    return math.max(158.0, 36.0 + maxGroup * 42.0 + (maxGroup - 1) * 16.0);
   }
 
   @override
@@ -2736,7 +3023,7 @@ class _MermaidFlowDiagram implements _MermaidDiagram {
   }
 
   static double _nodeWidth(String label, double maxWidth) {
-    return (label.length * 7.2 + 34).clamp(84.0, maxWidth).toDouble();
+    return math.min(maxWidth, math.max(84.0, label.length * 7.2 + 34));
   }
 }
 
@@ -3143,6 +3430,11 @@ class RawMarkdownWidget extends StatefulWidget {
 class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.blockId,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
 
@@ -3164,7 +3456,12 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     );
     _focusNode = FocusNode(
       onKeyEvent: (_, event) =>
-          handleEmbeddedTextEditingShortcut(_controller, event),
+          _documentEditing.historyKey(event) ??
+          handleEmbeddedTextEditingShortcut(
+            _controller,
+            event,
+            onTextChanged: _handleChanged,
+          ),
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -3172,18 +3469,16 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   @override
   void didUpdateWidget(covariant RawMarkdownWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextSource = widget.delta.plainText;
-    if (!_focusNode.hasFocus && nextSource != _controller.text) {
-      _controller.text = nextSource;
-    }
+    if (widget.delta != oldWidget.delta) _documentEditing.sync(nextSource);
   }
 
   @override
@@ -3191,6 +3486,7 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -3376,12 +3672,22 @@ class TableWidget extends StatefulWidget {
 }
 
 class _TableWidgetState extends State<TableWidget> {
-  static const double _columnControlGutter = 28;
-  static const double _rowControlGutter = 48;
-  static const double _columnControlWidth = 124;
-  static const double _rowControlWidth = 40;
-  static const double _controlHeight = 22;
-  static const double _controlGap = 4;
+  // The overlay follows the grid. None of these dimensions participate in
+  // table layout, so controls neither indent idle tables nor reflow on hover.
+  final _controlPortal = OverlayPortalController();
+  final _gridLink = LayerLink();
+  bool _overControls = false;
+  static const double _columnControlGutter = 34;
+  static const double _rowHandleGutter = 34;
+  static const double _edgeAddGutter = 36;
+  // Wide enough for grip + move arrows + align + add/delete (Spec 081).
+  static const double _columnControlWidth = 188;
+
+  /// Vertical row handle is narrow (stacked icons); keep within left gutter.
+  static const double _rowControlWidth = 28;
+  static const double _controlHeight = 28;
+  static const double _edgeAddSize = 24;
+  static const double _controlGap = 6;
   static const double _defaultColumnWidth = 180;
   static const double _minColumnWidth = 96;
   static const double _maxColumnWidth = 560;
@@ -3399,6 +3705,9 @@ class _TableWidgetState extends State<TableWidget> {
   int? _activeColumnIndex;
   bool _showRowControls = false;
   bool _hoveringTable = false;
+
+  /// Bumps to cancel deferred hover activations after pointer leave.
+  int _hoverActivationEpoch = 0;
   bool _anchorUpdateScheduled = false;
   Rect? _activeColumnRect;
   Rect? _activeRowRect;
@@ -3406,7 +3715,6 @@ class _TableWidgetState extends State<TableWidget> {
   List<String>? _optimisticHeaders;
   List<List<String>>? _optimisticRows;
   List<String>? _optimisticAlignments;
-
   @override
   void initState() {
     super.initState();
@@ -3471,14 +3779,16 @@ class _TableWidgetState extends State<TableWidget> {
         : sourceRows.map((row) => _normalizeRow(row, columnCount)).toList();
     final activeRowIndex = _activeRow(effectiveRows.length);
     final activeColumnIndex = _activeColumn(columnCount);
-    // Editable tables reserve a thin control gutter so add/delete controls and
-    // resize hit-targets stay outside cell content. Read-only tables stay
-    // flush. (Hover-only gutters regressed control anchoring; revisit with an
-    // Overlay portal in a later wave.)
     final allowControls = !readOnly;
-    final showControls = allowControls && _hoveringTable;
-    final reserveControlGutters = allowControls;
-    if (allowControls) {
+    final hasFocusedField = _anyCellFocused();
+    final hasTrackedCell =
+        _activeRowIndex != null || _activeColumnIndex != null;
+    final showControls =
+        allowControls && (_hoveringTable || hasFocusedField || hasTrackedCell);
+    // Row/column band wash only while a field is focused — hover alone should
+    // only tint the single cell under the pointer (via per-cell hover state).
+    final showCrossBand = hasFocusedField;
+    if (showControls) {
       _scheduleControlAnchorUpdate(activeRowIndex, activeColumnIndex);
     }
 
@@ -3496,34 +3806,47 @@ class _TableWidgetState extends State<TableWidget> {
                 ? null
                 : (_) {
                     if (!_hoveringTable) {
+                      _controlPortal.show();
                       setState(() => _hoveringTable = true);
                     }
                   },
-            onExit: readOnly ? null : (_) => _clearHoverControls(),
+            onExit: readOnly ? null : (_) => _leaveTable(),
             child: _wrapReadonlyTap(
               readOnly: readOnly,
-              child: Stack(
-                key: _tableShellKey,
-                clipBehavior: Clip.none,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.only(
-                      top: reserveControlGutters ? _columnControlGutter : 0,
-                      right: reserveControlGutters ? _rowControlGutter : 0,
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(editorTheme.radiusSm),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: editorTheme.background,
-                          border: Border.all(color: markdownTheme.tableBorder),
-                          borderRadius: BorderRadius.circular(
-                            editorTheme.radiusSm,
-                          ),
+              child: OverlayPortal(
+                controller: _controlPortal,
+                overlayChildBuilder: (context) => !showControls
+                    ? const SizedBox.shrink()
+                    : _controlLayer(
+                        rowCount: effectiveRows.length,
+                        columnCount: columnCount,
+                        alignments: sourceAlignments,
+                        activeRowIndex: activeRowIndex,
+                        activeColumnIndex: activeColumnIndex,
+                      ),
+                child: CompositedTransformTarget(
+                  link: _gridLink,
+                  key: _tableShellKey,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: editorTheme.background,
+                        border: Border.all(
+                          color: markdownTheme.tableBorder,
+                          width: 1,
                         ),
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Table(
+                        borderRadius: BorderRadius.circular(
+                          editorTheme.radiusSm,
+                        ),
+                      ),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        // No rubber-band bounce on wide tables (match IDE).
+                        physics: const ClampingScrollPhysics(
+                          parent: RangeMaintainingScrollPhysics(),
+                        ),
+                        child: Table(
                           defaultColumnWidth: const IntrinsicColumnWidth(),
                           columnWidths: {
                             for (var column = 0; column < columnCount; column++)
@@ -3535,9 +3858,11 @@ class _TableWidgetState extends State<TableWidget> {
                           border: TableBorder(
                             horizontalInside: BorderSide(
                               color: markdownTheme.tableBorder,
+                              width: 0.8,
                             ),
                             verticalInside: BorderSide(
                               color: markdownTheme.tableBorder,
+                              width: 0.8,
                             ),
                           ),
                           children: [
@@ -3552,6 +3877,7 @@ class _TableWidgetState extends State<TableWidget> {
                               activeRowIndex: activeRowIndex,
                               activeColumnIndex: activeColumnIndex,
                               alignments: sourceAlignments,
+                              showCrossBand: showCrossBand,
                             ),
                             for (
                               var index = 0;
@@ -3568,22 +3894,14 @@ class _TableWidgetState extends State<TableWidget> {
                                 activeRowIndex: activeRowIndex,
                                 activeColumnIndex: activeColumnIndex,
                                 alignments: sourceAlignments,
+                                showCrossBand: showCrossBand,
                               ),
                           ],
                         ),
                       ),
                     ),
                   ),
-                  ),
-                  if (showControls)
-                    ..._buildControlOverlays(
-                      rowCount: effectiveRows.length,
-                      columnCount: columnCount,
-                      alignments: sourceAlignments,
-                      activeRowIndex: activeRowIndex,
-                      activeColumnIndex: activeColumnIndex,
-                    ),
-                ],
+                ),
               ),
             ),
           ),
@@ -3632,13 +3950,42 @@ class _TableWidgetState extends State<TableWidget> {
         _hoveringTable == nextHoveringTable) {
       return;
     }
-    setState(() {
-      _activeRowIndex = nextRow;
-      _activeColumnIndex = nextColumn;
-      _showRowControls = nextShowRowControls;
-      _hoveringTable = nextHoveringTable;
-    });
-    _scheduleControlAnchorUpdate(nextRow, nextColumn);
+
+    void apply() {
+      if (!mounted) return;
+      if (!_controlPortal.isShowing) _controlPortal.show();
+      if (_activeRowIndex == nextRow &&
+          _activeColumnIndex == nextColumn &&
+          _showRowControls == nextShowRowControls &&
+          _hoveringTable == nextHoveringTable) {
+        return;
+      }
+      setState(() {
+        _activeRowIndex = nextRow;
+        _activeColumnIndex = nextColumn;
+        _showRowControls = nextShowRowControls;
+        _hoveringTable = nextHoveringTable;
+      });
+      _scheduleControlAnchorUpdate(nextRow, nextColumn);
+    }
+
+    // Hover runs inside hit-test; rebuilding every TextField there invalidates
+    // TextPainters mid-frame ("Text layout not available"). Defer hover
+    // activation to the next frame. Clicks/focus apply immediately.
+    if (fromHover) {
+      final epoch = ++_hoverActivationEpoch;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // Drop stale hover work after leave / newer hover / focus activate.
+        if (!mounted || epoch != _hoverActivationEpoch) return;
+        // Pointer already left the table — do not resurrect highlights.
+        if (!_hoveringTable && !_anyCellFocused()) return;
+        apply();
+      });
+      return;
+    }
+    // Real focus/click supersedes any pending hover activation.
+    _hoverActivationEpoch++;
+    apply();
   }
 
   void _handleCellNavigation(_TableCellNavigationIntent intent) {
@@ -3763,8 +4110,41 @@ class _TableWidgetState extends State<TableWidget> {
     });
   }
 
+  /// True when a cell [TextField] still holds focus (tap/keyboard edit).
+  bool _anyCellFocused() {
+    for (final key in _cellStateKeys.values) {
+      final state = key.currentState;
+      if (state != null && state._focusNode.hasFocus) return true;
+    }
+    return false;
+  }
+
+  void _leaveTable() {
+    // The overlay and grid are separate hit-test branches. Allow the new
+    // region's enter event to run before clearing the active anchors.
+    _hoveringTable = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_hoveringTable && !_overControls) _clearHoverControls();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   void _clearHoverControls() {
+    // Cancel any deferred hover activation so it cannot re-apply after leave.
+    _hoverActivationEpoch++;
+    // Cell states are keyed and can keep `_cellHover` if onExit was skipped
+    // during a rebuild — force-clear every cell wash on table leave.
+    for (final key in _cellStateKeys.values) {
+      key.currentState?._forceClearHover();
+    }
+    // Leaving the table MouseRegion must not wipe a focused cell — controls
+    // sit in dynamic gutters and the pointer often exits the grid first.
+    // Pure hover activation (no focused field) still clears, for the
+    // "hides controls outside hover" contract.
+    final keepForFocus = _anyCellFocused();
+    if (!keepForFocus) _controlPortal.hide();
     if (!_hoveringTable &&
+        !keepForFocus &&
         _activeRowIndex == null &&
         _activeColumnIndex == null &&
         !_showRowControls &&
@@ -3774,11 +4154,13 @@ class _TableWidgetState extends State<TableWidget> {
     }
     setState(() {
       _hoveringTable = false;
-      _activeRowIndex = null;
-      _activeColumnIndex = null;
-      _showRowControls = false;
-      _activeColumnRect = null;
-      _activeRowRect = null;
+      if (!keepForFocus) {
+        _activeRowIndex = null;
+        _activeColumnIndex = null;
+        _showRowControls = false;
+        _activeColumnRect = null;
+        _activeRowRect = null;
+      }
     });
   }
 
@@ -3856,6 +4238,7 @@ class _TableWidgetState extends State<TableWidget> {
     required int? activeRowIndex,
     required int? activeColumnIndex,
     required List<String> alignments,
+    required bool showCrossBand,
     bool header = false,
   }) {
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
@@ -3896,9 +4279,19 @@ class _TableWidgetState extends State<TableWidget> {
             header: header,
             rowIndex: rowIndex,
             columnIndex: column,
+            // "active" drives control anchoring only; cell fill uses focus/hover.
             active: header
                 ? activeColumnIndex == column && !_showRowControls
                 : activeRowIndex == rowIndex && activeColumnIndex == column,
+            inActiveColumn:
+                showCrossBand &&
+                activeColumnIndex != null &&
+                activeColumnIndex == column,
+            inActiveRow:
+                showCrossBand &&
+                !header &&
+                activeRowIndex != null &&
+                activeRowIndex == rowIndex,
             readOnly: readOnly,
             minRowHeight: rowMinHeight,
             showColumnResizeHandle: !readOnly,
@@ -3909,6 +4302,16 @@ class _TableWidgetState extends State<TableWidget> {
                 ? (delta) => _resizeRow(rowIndex, delta)
                 : null,
             onRowResizeEnd: !header ? () => _commitRowResize(rowIndex) : null,
+            onBlur: () {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted &&
+                    !_overControls &&
+                    !_hoveringTable &&
+                    !_anyCellFocused()) {
+                  _clearHoverControls();
+                }
+              });
+            },
             onActivate: () => _activateCell(
               rowIndex: rowIndex,
               columnIndex: column,
@@ -3947,32 +4350,147 @@ class _TableWidgetState extends State<TableWidget> {
     return lineHeight * maxLines + markdownTheme.scaleSurfaceDimension(18);
   }
 
-  List<Widget> _buildControlOverlays({
+  Widget _controlLayer({
     required int rowCount,
     required int columnCount,
     required List<String> alignments,
     required int? activeRowIndex,
     required int? activeColumnIndex,
   }) {
-    final overlays = <Widget>[];
-    final shellBox =
+    final grid =
         _tableShellKey.currentContext?.findRenderObject() as RenderBox?;
-    final shellSize = shellBox?.size ?? Size.zero;
-    final maxTop = shellSize.height > _controlHeight
-        ? shellSize.height - _controlHeight
-        : 0.0;
+    if (grid == null || !grid.hasSize) return const SizedBox.shrink();
+    final global = grid.localToGlobal(Offset.zero);
+    final size = grid.size;
+    final edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
+    // At the window's left or top edge a handle would be unreachable. Flip
+    // it to the opposite edge without changing the grid's origin or size.
+    final flipRow = global.dx < _rowHandleGutter;
+    final flipColumn = global.dy < _columnControlGutter;
+    final left = flipRow ? 0.0 : _rowHandleGutter;
+    final top = flipColumn ? 0.0 : _columnControlGutter;
+    final shellSize = Size(
+      size.width + _rowHandleGutter + _edgeAddGutter,
+      size.height + _columnControlGutter + _edgeAddGutter,
+    );
+    final gridRect = Offset(left, top) & size;
+    return Positioned.fill(
+      child: CompositedTransformFollower(
+        link: _gridLink,
+        showWhenUnlinked: false,
+        offset: Offset(-left, -top),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: 0,
+              top: 0,
+              width: shellSize.width,
+              height: shellSize.height,
+              child: MouseRegion(
+                opaque: false,
+                hitTestBehavior: HitTestBehavior.translucent,
+                onEnter: (_) => _overControls = true,
+                onExit: (_) {
+                  _overControls = false;
+                  if (!_hoveringTable) _leaveTable();
+                },
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: _buildControlOverlays(
+                    rowCount: rowCount,
+                    columnCount: columnCount,
+                    alignments: alignments,
+                    activeRowIndex: activeRowIndex,
+                    activeColumnIndex: activeColumnIndex,
+                    shellSize: shellSize,
+                    gridRect: gridRect,
+                    flipRow: flipRow,
+                    flipColumn: flipColumn,
+                    edgeRoom: edgeRoom,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildControlOverlays({
+    required int rowCount,
+    required int columnCount,
+    required List<String> alignments,
+    required int? activeRowIndex,
+    required int? activeColumnIndex,
+    required Size shellSize,
+    required Rect gridRect,
+    required bool flipRow,
+    required bool flipColumn,
+    required double edgeRoom,
+  }) {
+    final overlays = <Widget>[];
+    final maxTop = math.max(0.0, shellSize.height - _controlHeight);
+    final tableLeft = gridRect.left;
+    final tableTop = gridRect.top;
+    final tableRight = gridRect.right;
+    final tableBottom = gridRect.bottom;
+    final tableWidth = gridRect.width;
+    final tableHeight = gridRect.height;
+    final rightOffset = flipRow ? _rowHandleGutter : 0.0;
+    final bottomOffset = flipColumn ? _columnControlGutter : 0.0;
+    final edgeLimit = tableRight + edgeRoom - _edgeAddSize;
+    // Notion-style edge + rails: append column / row at the table end.
+    overlays.add(
+      Positioned(
+        left: math.min(
+          edgeLimit,
+          tableRight + rightOffset + (_edgeAddGutter - _edgeAddSize) / 2,
+        ),
+        top: tableTop + (tableHeight - _edgeAddSize) / 2,
+        child: _TableEdgeAddButton(
+          tooltip: 'Add column',
+          onPressed: () => _emitTableAction(
+            TableColumnInsertedEvent(
+              blockId: widget.blockId,
+              index: columnCount,
+            ),
+            nextRowIndex: activeRowIndex,
+            nextColumnIndex: columnCount,
+          ),
+        ),
+      ),
+    );
+    overlays.add(
+      Positioned(
+        left: tableLeft + (tableWidth - _edgeAddSize) / 2,
+        top: tableBottom + bottomOffset + (_edgeAddGutter - _edgeAddSize) / 2,
+        child: _TableEdgeAddButton(
+          tooltip: 'Add row',
+          onPressed: () => _emitTableAction(
+            TableRowInsertedEvent(blockId: widget.blockId, index: rowCount),
+            nextRowIndex: rowCount,
+            nextColumnIndex: activeColumnIndex ?? 0,
+          ),
+        ),
+      ),
+    );
 
     if (activeColumnIndex != null && _activeColumnRect != null) {
       final column = activeColumnIndex;
-      final rect = _activeColumnRect!;
+      final rect = _activeColumnRect!.shift(gridRect.topLeft);
       final maxLeft = shellSize.width > _columnControlWidth
           ? shellSize.width - _columnControlWidth
           : 0.0;
       overlays.add(
         Positioned(
           left: (rect.center.dx - _columnControlWidth / 2).clamp(0.0, maxLeft),
-          top: (rect.top - _controlHeight - _controlGap).clamp(0.0, maxTop),
+          top: flipColumn
+              ? tableBottom + _controlGap
+              : (rect.top - _controlHeight - _controlGap).clamp(0.0, maxTop),
           child: _TableInlineControls(
+            axis: Axis.horizontal,
             addTooltip: 'Add column right',
             deleteTooltip: 'Delete column ${column + 1}',
             activeAlignment: column < alignments.length
@@ -4005,23 +4523,71 @@ class _TableWidgetState extends State<TableWidget> {
                     nextColumnIndex: column.clamp(0, columnCount - 2).toInt(),
                   )
                 : null,
+            onMoveEarlier: column > 0
+                ? () => _emitTableAction(
+                    TableColumnMovedEvent(
+                      blockId: widget.blockId,
+                      fromIndex: column,
+                      toIndex: column - 1,
+                    ),
+                    nextRowIndex: activeRowIndex,
+                    nextColumnIndex: column - 1,
+                  )
+                : null,
+            onMoveLater: column < columnCount - 1
+                ? () => _emitTableAction(
+                    TableColumnMovedEvent(
+                      blockId: widget.blockId,
+                      fromIndex: column,
+                      toIndex: column + 1,
+                    ),
+                    nextRowIndex: activeRowIndex,
+                    nextColumnIndex: column + 1,
+                  )
+                : null,
+            onReorderByDelta: columnCount > 1
+                ? (steps) {
+                    final to = (column + steps)
+                        .clamp(0, columnCount - 1)
+                        .toInt();
+                    if (to == column) return;
+                    _emitTableAction(
+                      TableColumnMovedEvent(
+                        blockId: widget.blockId,
+                        fromIndex: column,
+                        toIndex: to,
+                      ),
+                      nextRowIndex: activeRowIndex,
+                      nextColumnIndex: to,
+                    );
+                  }
+                : null,
           ),
         ),
       );
     }
 
-    if (_showRowControls && activeRowIndex != null && _activeRowRect != null) {
+    if (_showRowControls && activeRowIndex != null) {
       final row = activeRowIndex;
       final column = activeColumnIndex ?? 0;
-      final rect = _activeRowRect!;
-      final maxLeft = shellSize.width > _rowControlWidth
-          ? shellSize.width - _rowControlWidth
-          : 0.0;
+      // Prefer measured row rect; fall back to column rect / shell so row
+      // controls still appear when hovering a non-last-column cell.
+      final rect = (_activeRowRect ?? _activeColumnRect)?.shift(
+        gridRect.topLeft,
+      );
+      final top = rect != null
+          ? (rect.center.dy - _controlHeight / 2).clamp(0.0, maxTop)
+          : (shellSize.height / 2 - _controlHeight / 2).clamp(0.0, maxTop);
+      // Notion: row grip + actions sit on the LEFT of the grid.
+      final left = flipRow
+          ? math.min(tableRight + 2, tableRight + edgeRoom - _rowControlWidth)
+          : math.max(2.0, (_rowHandleGutter - _rowControlWidth) / 2);
       overlays.add(
         Positioned(
-          left: (rect.right + _controlGap).clamp(0.0, maxLeft),
-          top: (rect.center.dy - _controlHeight / 2).clamp(0.0, maxTop),
+          left: left,
+          top: top,
           child: _TableInlineControls(
+            axis: Axis.vertical,
             addTooltip: 'Add row below',
             deleteTooltip: 'Delete row ${row + 1}',
             onAdd: () => _emitTableAction(
@@ -4035,6 +4601,23 @@ class _TableWidgetState extends State<TableWidget> {
                     nextRowIndex: row.clamp(0, rowCount - 2).toInt(),
                     nextColumnIndex: column,
                   )
+                : null,
+            // Row strip stays compact (add/delete + drag grip). One-step
+            // arrows live on columns; rows use drag or multi-step pan on grip.
+            onReorderByDelta: rowCount > 1
+                ? (steps) {
+                    final to = (row + steps).clamp(0, rowCount - 1).toInt();
+                    if (to == row) return;
+                    _emitTableAction(
+                      TableRowMovedEvent(
+                        blockId: widget.blockId,
+                        fromIndex: row,
+                        toIndex: to,
+                      ),
+                      nextRowIndex: to,
+                      nextColumnIndex: column,
+                    );
+                  }
                 : null,
           ),
         ),
@@ -4076,9 +4659,53 @@ class _TableWidgetState extends State<TableWidget> {
         _shiftDimensionMapForInsert(_rowMinHeights, event.index);
       case TableRowDeletedEvent():
         _shiftDimensionMapForDelete(_rowMinHeights, event.index);
+      case TableRowMovedEvent():
+        final nextRows = _moveLocalDimensionMap(
+          _rowMinHeights,
+          event.fromIndex,
+          event.toIndex,
+        );
+        _rowMinHeights
+          ..clear()
+          ..addAll(nextRows);
+      case TableColumnMovedEvent():
+        final nextCols = _moveLocalDimensionMap(
+          _columnWidths,
+          event.fromIndex,
+          event.toIndex,
+        );
+        _columnWidths
+          ..clear()
+          ..addAll(nextCols);
       default:
         break;
     }
+  }
+
+  Map<int, double> _moveLocalDimensionMap(
+    Map<int, double> source,
+    int from,
+    int to,
+  ) {
+    if (from == to || source.isEmpty) return source;
+    final maxIndex = source.keys.fold<int>(0, math.max);
+    final length = math.max(maxIndex + 1, math.max(from, to) + 1);
+    final list = List<double?>.filled(length, null);
+    for (final entry in source.entries) {
+      if (entry.key >= 0 && entry.key < length) {
+        list[entry.key] = entry.value;
+      }
+    }
+    final safeFrom = from.clamp(0, list.length - 1).toInt();
+    final item = list.removeAt(safeFrom);
+    final safeTo = to.clamp(0, list.length).toInt();
+    list.insert(safeTo, item);
+    final out = <int, double>{};
+    for (var i = 0; i < list.length; i++) {
+      final value = list[i];
+      if (value != null) out[i] = value;
+    }
+    return out;
   }
 
   ({List<String> headers, List<List<String>> rows, List<String> alignments})?
@@ -4128,6 +4755,35 @@ class _TableWidgetState extends State<TableWidget> {
           alignments.add('');
         }
         alignments[index] = event.alignment == null ? '' : event.alignment!;
+      case TableRowMovedEvent():
+        if (rows.length <= 1) return null;
+        final from = event.fromIndex.clamp(0, rows.length - 1).toInt();
+        final to = event.toIndex.clamp(0, rows.length - 1).toInt();
+        if (from == to) return null;
+        final moved = rows.removeAt(from);
+        rows.insert(to, moved);
+      case TableColumnMovedEvent():
+        if (headers.length <= 1) return null;
+        final from = event.fromIndex.clamp(0, headers.length - 1).toInt();
+        final to = event.toIndex.clamp(0, headers.length - 1).toInt();
+        if (from == to) return null;
+        final columnCount = headers.length;
+        final header = headers.removeAt(from);
+        headers.insert(to, header);
+        for (final row in rows) {
+          while (row.length < columnCount) {
+            row.add('');
+          }
+          final cell = row.removeAt(from);
+          row.insert(to, cell);
+        }
+        if (alignments.isNotEmpty) {
+          while (alignments.length < columnCount) {
+            alignments.add('');
+          }
+          final movedAlign = alignments.removeAt(from);
+          alignments.insert(to, movedAlign);
+        }
       default:
         return null;
     }
@@ -4205,9 +4861,28 @@ class _TableWidgetState extends State<TableWidget> {
       final nextColumnRect = columnIndex == null
           ? null
           : resolve(_headerCellKey(columnIndex));
-      final nextRowRect = rowIndex == null || !_showRowControls
-          ? null
-          : resolve(_rowCellKey(rowIndex));
+      // Prefer last-column row key; fall back to the active cell surface so
+      // hovering a non-last column still anchors row controls.
+      Rect? nextRowRect;
+      if (rowIndex != null && _showRowControls) {
+        nextRowRect = resolve(_rowCellKey(rowIndex));
+        if (nextRowRect == null && columnIndex != null) {
+          final activeCell =
+              _cellStateKey(
+                    header: false,
+                    rowIndex: rowIndex,
+                    columnIndex: columnIndex,
+                  ).currentContext?.findRenderObject()
+                  as RenderBox?;
+          if (activeCell != null && activeCell.hasSize) {
+            final offset = activeCell.localToGlobal(
+              Offset.zero,
+              ancestor: shellBox,
+            );
+            nextRowRect = offset & activeCell.size;
+          }
+        }
+      }
       if (_activeColumnRect == nextColumnRect &&
           _activeRowRect == nextRowRect) {
         return;
@@ -4314,6 +4989,8 @@ class _TableCellContent extends StatefulWidget {
     required this.rowIndex,
     required this.columnIndex,
     required this.active,
+    required this.inActiveColumn,
+    required this.inActiveRow,
     required this.readOnly,
     required this.minRowHeight,
     required this.showColumnResizeHandle,
@@ -4323,6 +5000,7 @@ class _TableCellContent extends StatefulWidget {
     required this.onRowResizeDelta,
     required this.onRowResizeEnd,
     required this.onActivate,
+    required this.onBlur,
     required this.onHover,
     required this.onNavigate,
     required this.onEvent,
@@ -4338,7 +5016,10 @@ class _TableCellContent extends StatefulWidget {
   final int rowIndex;
   final int columnIndex;
   final bool active;
+  final bool inActiveColumn;
+  final bool inActiveRow;
   final bool readOnly;
+
   final double minRowHeight;
   final bool showColumnResizeHandle;
   final bool showRowResizeHandle;
@@ -4347,6 +5028,7 @@ class _TableCellContent extends StatefulWidget {
   final ValueChanged<double>? onRowResizeDelta;
   final VoidCallback? onRowResizeEnd;
   final VoidCallback onActivate;
+  final VoidCallback onBlur;
   final VoidCallback onHover;
   final ValueChanged<_TableCellNavigationIntent> onNavigate;
   final void Function(BlockEvent) onEvent;
@@ -4358,9 +5040,15 @@ class _TableCellContent extends StatefulWidget {
 class _TableCellContentState extends State<_TableCellContent> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.tableBlockId,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
   bool _editing = false;
+  bool _cellHover = false;
 
   Key get _cellSurfaceKey => ValueKey<String>(
     'block-editor-table-cell-${widget.tableBlockId}-'
@@ -4381,14 +5069,15 @@ class _TableCellContentState extends State<_TableCellContent> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
   }
 
   void _handleFocusChanged() {
     final focused = _focusNode.hasFocus;
     if (focused) widget.onActivate();
+    if (!focused) widget.onBlur();
     if (!focused && _editing && mounted) {
       setState(() => _editing = false);
     }
@@ -4441,9 +5130,7 @@ class _TableCellContentState extends State<_TableCellContent> {
   @override
   void didUpdateWidget(_TableCellContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != _controller.text && !_focusNode.hasFocus) {
-      _controller.text = widget.text;
-    }
+    if (widget.text != oldWidget.text) _documentEditing.sync(widget.text);
   }
 
   @override
@@ -4451,6 +5138,7 @@ class _TableCellContentState extends State<_TableCellContent> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _controller.dispose();
     _focusNode.dispose();
@@ -4474,6 +5162,8 @@ class _TableCellContentState extends State<_TableCellContent> {
   }
 
   KeyEventResult _handleCellKeyEvent(FocusNode node, KeyEvent event) {
+    final history = _documentEditing.historyKey(event);
+    if (history != null) return history;
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       final result = _handleTableNavigationKey(event);
       if (result == KeyEventResult.handled) return result;
@@ -4652,6 +5342,50 @@ class _TableCellContentState extends State<_TableCellContent> {
     return (lineStart + column).clamp(lineStart, text.length).toInt();
   }
 
+  /// Always paints a 1px border so focus ring never changes cell metrics.
+  BoxDecoration _cellSurfaceDecoration({
+    required MarkdownDocumentThemeData markdownTheme,
+    required bool highlightActive,
+  }) {
+    final Color background;
+    if (highlightActive) {
+      background = markdownTheme.tableActiveCellBackground;
+    } else if (widget.inActiveColumn || widget.inActiveRow) {
+      background = markdownTheme.tableBandBackground;
+    } else if (_cellHover) {
+      background = markdownTheme.tableHoverCellBackground;
+    } else {
+      background = Colors.transparent;
+    }
+    return BoxDecoration(
+      color: background,
+      // Thin ring (1px) — hairline, not a heavy frame.
+      border: Border.all(
+        width: 1,
+        color: highlightActive
+            ? markdownTheme.tableFocusRing
+            : Colors.transparent,
+      ),
+    );
+  }
+
+  void _setCellHover(bool hovering) {
+    if (_cellHover == hovering) return;
+    // Single-cell rebuild only — safe during pointer events (unlike table-wide
+    // rebuilds). Apply immediately so exit cannot lose to a deferred enter.
+    setState(() => _cellHover = hovering);
+  }
+
+  /// Called by the parent table when the pointer leaves the whole surface.
+  void _forceClearHover() {
+    if (!_cellHover) return;
+    if (!mounted) {
+      _cellHover = false;
+      return;
+    }
+    setState(() => _cellHover = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
@@ -4664,119 +5398,102 @@ class _TableCellContentState extends State<_TableCellContent> {
     );
     final isEditing = !widget.readOnly && _editing;
     final renderableText = _renderableCellText(widget.text);
-    final showRenderedPreview = !isEditing;
-    final highlightCell = widget.active || isEditing;
+    // Strong fill + ring only while this field is focused/editing — not when
+    // the parent merely tracks the cell for hover controls (that stuck before).
+    final highlightActive = isEditing || _focusNode.hasFocus || _reportedFocus;
     final textSelectionTheme = _embeddedTextSelectionTheme(
       context,
       editorTheme,
     );
-    final activeCellBackground = markdownTheme.tableActiveCellBackground;
     final cursorColor = _effectiveCursorColor(context, editorTheme);
     // Unified idle/edit padding so activating a cell does not jump layout.
     final cellPadding = markdownTheme.scaleSurfaceInsets(
       const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
     );
-    final previewPadding = cellPadding;
-    final editPadding = cellPadding;
-    final inputPadding = EdgeInsets.zero;
+    final surfaceDecoration = _cellSurfaceDecoration(
+      markdownTheme: markdownTheme,
+      highlightActive: highlightActive,
+    );
+    final fontSize = textStyle.fontSize ?? 14.5;
+    final lineHeight = textStyle.height ?? 1.42;
+    // Force identical line metrics idle vs focused so text never jumps.
+    final stableTextStyle = textStyle.copyWith(
+      fontSize: fontSize,
+      height: lineHeight,
+      leadingDistribution: TextLeadingDistribution.even,
+    );
+    final strut = StrutStyle(
+      fontSize: fontSize,
+      height: lineHeight,
+      forceStrutHeight: true,
+      leadingDistribution: TextLeadingDistribution.even,
+      fontFamily: stableTextStyle.fontFamily,
+      fontWeight: stableTextStyle.fontWeight,
+      fontStyle: stableTextStyle.fontStyle,
+    );
+    // Fixed caret box always reserved (transparent when idle) so left/center/
+    // right alignment does not shift text when focus begins.
+    const cursorWidth = 2.0;
+    final cursorHeight = fontSize * lineHeight;
 
+    // Editable cells always use TextField (never swap to RichText) so focus,
+    // caret, and chrome never reflow cell size. Markdown markers are hidden by
+    // the inline editing controller; read-only still uses RichTextRenderer.
+    // Lite phase-1 cells borrow the read-only body (identical padding/strut)
+    // and upgrade to fields on the next idle frame.
+    final Widget cellBody;
     if (widget.readOnly) {
-      return MouseRegion(
-        key: widget.cellKey,
-        onEnter: (_) => widget.onHover(),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) =>
-              widget.onEvent(TapEvent(blockId: widget.tableBlockId, offset: 0)),
-          child: DecoratedBox(
-            key: _cellSurfaceKey,
-            decoration: BoxDecoration(
-              color: highlightCell ? activeCellBackground : Colors.transparent,
-            ),
-            child: ConstrainedBox(
-              constraints: cellConstraints,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Padding(
-                    padding: previewPadding,
-                    child: RichTextRenderer(
-                      delta: BlockMarkdownCodec.parseInline(renderableText),
-                      blockId: widget.blockId,
-                      baseStyle: textStyle,
-                      textAlign: widget.textAlign,
-                    ),
-                  ),
-                  if (widget.showColumnResizeHandle)
-                    _TableCellResizeHandle(
-                      key: ValueKey('${widget.blockId}-column-resize'),
-                      axis: Axis.horizontal,
-                      active: widget.active,
-                      onDragDelta: widget.onColumnResizeDelta,
-                      onDragEnd: widget.onColumnResizeEnd,
-                    ),
-                  if (widget.showRowResizeHandle &&
-                      widget.onRowResizeDelta != null)
-                    _TableCellResizeHandle(
-                      key: ValueKey('${widget.blockId}-row-resize'),
-                      axis: Axis.vertical,
-                      active: widget.active,
-                      onDragDelta: widget.onRowResizeDelta!,
-                      onDragEnd: widget.onRowResizeEnd,
-                    ),
-                ],
-              ),
-            ),
-          ),
+      cellBody = Padding(
+        padding: cellPadding,
+        child: RichTextRenderer(
+          delta: BlockMarkdownCodec.parseInline(renderableText),
+          blockId: widget.blockId,
+          baseStyle: stableTextStyle,
+          textAlign: widget.textAlign,
         ),
       );
-    }
-
-    if (showRenderedPreview) {
-      return MouseRegion(
-        key: widget.cellKey,
-        onEnter: (_) => widget.onHover(),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => _activateEditorShell(),
-          child: DecoratedBox(
-            key: _cellSurfaceKey,
-            decoration: BoxDecoration(
-              color: highlightCell ? activeCellBackground : Colors.transparent,
-            ),
-            child: ConstrainedBox(
-              constraints: cellConstraints,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Padding(
-                    padding: previewPadding,
-                    child: RichTextRenderer(
-                      delta: BlockMarkdownCodec.parseInline(renderableText),
-                      blockId: widget.blockId,
-                      baseStyle: textStyle,
-                      textAlign: widget.textAlign,
-                    ),
-                  ),
-                  if (widget.showColumnResizeHandle)
-                    _TableCellResizeHandle(
-                      key: ValueKey('${widget.blockId}-column-resize'),
-                      axis: Axis.horizontal,
-                      active: widget.active,
-                      onDragDelta: widget.onColumnResizeDelta,
-                      onDragEnd: widget.onColumnResizeEnd,
-                    ),
-                  if (widget.showRowResizeHandle &&
-                      widget.onRowResizeDelta != null)
-                    _TableCellResizeHandle(
-                      key: ValueKey('${widget.blockId}-row-resize'),
-                      axis: Axis.vertical,
-                      active: widget.active,
-                      onDragDelta: widget.onRowResizeDelta!,
-                      onDragEnd: widget.onRowResizeEnd,
-                    ),
-                ],
+    } else {
+      cellBody = Padding(
+        padding: cellPadding,
+        child: Material(
+          type: MaterialType.transparency,
+          child: TextSelectionTheme(
+            data: textSelectionTheme,
+            child: TextField(
+              controller: _controller,
+              focusNode: _focusNode,
+              minLines: 1,
+              maxLines: null,
+              readOnly: false,
+              canRequestFocus: true,
+              // Always paint a caret slot (color only when editing) so alignment
+              // does not reflow text when the real cursor appears.
+              showCursor: true,
+              cursorWidth: cursorWidth,
+              cursorHeight: cursorHeight,
+              cursorOpacityAnimates: false,
+              strutStyle: strut,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              textAlign: widget.textAlign,
+              textAlignVertical: TextAlignVertical.top,
+              style: stableTextStyle,
+              cursorColor: isEditing ? cursorColor : Colors.transparent,
+              scrollPadding: EdgeInsets.zero,
+              onTap: _activateEditorShell,
+              decoration: _embeddedTextFieldDecoration(
+                contentPadding: EdgeInsets.zero,
+                isCollapsed: true,
+                hintText: widget.header
+                    ? 'Column ${widget.columnIndex + 1}'
+                    : null,
+                hintStyle: editorTheme.mutedStyle.copyWith(
+                  color: isEditing
+                      ? editorTheme.mutedForeground
+                      : Colors.transparent,
+                ),
               ),
+              onChanged: _emitCellChanged,
             ),
           ),
         ),
@@ -4785,69 +5502,35 @@ class _TableCellContentState extends State<_TableCellContent> {
 
     return MouseRegion(
       key: widget.cellKey,
-      onEnter: (_) => widget.onHover(),
+      onEnter: (_) {
+        widget.onHover();
+        _setCellHover(true);
+      },
+      onExit: (_) => _setCellHover(false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => _activateEditorShell(),
+        onTapDown: (_) {
+          if (widget.readOnly) {
+            widget.onEvent(TapEvent(blockId: widget.tableBlockId, offset: 0));
+          } else {
+            _activateEditorShell();
+          }
+        },
         child: DecoratedBox(
           key: _cellSurfaceKey,
-          decoration: BoxDecoration(
-            color: highlightCell ? activeCellBackground : Colors.transparent,
-          ),
+          decoration: surfaceDecoration,
           child: ConstrainedBox(
             constraints: cellConstraints,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                Padding(
-                  padding: editPadding,
-                  child: Material(
-                    color: Colors.transparent,
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      alignment: AlignmentDirectional.centerStart,
-                      children: [
-                        TextSelectionTheme(
-                          data: textSelectionTheme,
-                          child: TextField(
-                            controller: _controller,
-                            focusNode: _focusNode,
-                            minLines: 1,
-                            maxLines: null,
-                            readOnly: widget.readOnly,
-                            canRequestFocus: !widget.readOnly,
-                            showCursor: isEditing,
-                            keyboardType: TextInputType.multiline,
-                            textInputAction: TextInputAction.newline,
-                            textAlign: widget.textAlign,
-                            style: textStyle,
-                            cursorColor: isEditing
-                                ? cursorColor
-                                : Colors.transparent,
-                            onTap: widget.onActivate,
-                            decoration: _embeddedTextFieldDecoration(
-                              contentPadding: inputPadding,
-                              hintText: widget.header
-                                  ? 'Column ${widget.columnIndex + 1}'
-                                  : '',
-                              hintStyle: isEditing
-                                  ? editorTheme.mutedStyle
-                                  : editorTheme.mutedStyle.copyWith(
-                                      color: Colors.transparent,
-                                    ),
-                            ),
-                            onChanged: _emitCellChanged,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                cellBody,
                 if (widget.showColumnResizeHandle)
                   _TableCellResizeHandle(
                     key: ValueKey('${widget.blockId}-column-resize'),
                     axis: Axis.horizontal,
-                    active: widget.active,
+                    // Never light up with cell focus — only handle hover/drag.
+                    active: false,
                     onDragDelta: widget.onColumnResizeDelta,
                     onDragEnd: widget.onColumnResizeEnd,
                   ),
@@ -4856,7 +5539,7 @@ class _TableCellContentState extends State<_TableCellContent> {
                   _TableCellResizeHandle(
                     key: ValueKey('${widget.blockId}-row-resize'),
                     axis: Axis.vertical,
-                    active: widget.active,
+                    active: false,
                     onDragDelta: widget.onRowResizeDelta!,
                     onDragEnd: widget.onRowResizeEnd,
                   ),
@@ -4940,12 +5623,14 @@ class _TableCellResizeHandleState extends State<_TableCellResizeHandle> {
   @override
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
-    final visible = widget.active || _hovered;
+    // Only paint when the pointer is on the handle (or dragging) — never as a
+    // permanent right/bottom edge glow on the focused cell.
+    final visible = _hovered || _dragging || widget.active;
     final trackColor = editorTheme.foreground.withValues(
-      alpha: visible ? 0.045 : 0.0,
+      alpha: visible ? (_dragging ? 0.06 : 0.03) : 0.0,
     );
     final barColor = editorTheme.foreground.withValues(
-      alpha: visible ? 0.30 : 0.0,
+      alpha: visible ? (_dragging ? 0.35 : 0.18) : 0.0,
     );
     if (widget.axis == Axis.horizontal) {
       return PositionedDirectional(
@@ -5058,16 +5743,91 @@ class _TableResizeHandleTrack extends StatelessWidget {
   }
 }
 
+/// Drag handle that converts a primary-button drag into reorder steps.
+class _TableReorderGrip extends StatefulWidget {
+  const _TableReorderGrip({
+    required this.axis,
+    required this.color,
+    this.onReorderByDelta,
+  });
+
+  final Axis axis;
+  final Color color;
+  final ValueChanged<int>? onReorderByDelta;
+
+  @override
+  State<_TableReorderGrip> createState() => _TableReorderGripState();
+}
+
+class _TableReorderGripState extends State<_TableReorderGrip> {
+  double _dragAccumulated = 0;
+  static const double _stepPx = 28;
+
+  @override
+  Widget build(BuildContext context) {
+    final isRow = widget.axis == Axis.vertical;
+    return BlockEditorTooltip(
+      message: isRow ? 'Drag to reorder row' : 'Drag to reorder column',
+      waitDuration: const Duration(milliseconds: 500),
+      preferBelow: false,
+      child: MouseRegion(
+        cursor: widget.onReorderByDelta == null
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.grab,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: widget.onReorderByDelta == null
+              ? null
+              : (_) => _dragAccumulated = 0,
+          onPanUpdate: widget.onReorderByDelta == null
+              ? null
+              : (details) {
+                  _dragAccumulated += isRow
+                      ? details.delta.dy
+                      : details.delta.dx;
+                },
+          onPanEnd: widget.onReorderByDelta == null
+              ? null
+              : (_) {
+                  final steps = (_dragAccumulated / _stepPx).round();
+                  _dragAccumulated = 0;
+                  if (steps != 0) widget.onReorderByDelta!(steps);
+                },
+          onPanCancel: widget.onReorderByDelta == null
+              ? null
+              : () => _dragAccumulated = 0,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: isRow ? 0 : 2,
+              vertical: isRow ? 2 : 0,
+            ),
+            child: Icon(
+              Icons.drag_indicator_rounded,
+              size: 14,
+              color: widget.color,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TableInlineControls extends StatelessWidget {
   const _TableInlineControls({
     required this.addTooltip,
     required this.deleteTooltip,
     required this.onAdd,
     required this.onDelete,
+    this.axis = Axis.horizontal,
     this.activeAlignment,
     this.onAlign,
+    this.onMoveEarlier,
+    this.onMoveLater,
+    this.onReorderByDelta,
   });
 
+  final Axis axis;
   final String addTooltip;
   final String deleteTooltip;
   final VoidCallback? onAdd;
@@ -5075,66 +5835,172 @@ class _TableInlineControls extends StatelessWidget {
   final String? activeAlignment;
   final ValueChanged<String?>? onAlign;
 
+  /// Move row up / column left one step.
+  final VoidCallback? onMoveEarlier;
+
+  /// Move row down / column right one step.
+  final VoidCallback? onMoveLater;
+
+  /// Drag-reorder by signed step count (Spec 081).
+  final ValueChanged<int>? onReorderByDelta;
+
   @override
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: editorTheme.background,
-        border: Border.all(color: editorTheme.border.withValues(alpha: 0.82)),
-        borderRadius: BorderRadius.circular(editorTheme.radiusSm),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.045),
-            blurRadius: 5,
-            offset: const Offset(0, 1),
-          ),
-        ],
+    final isRow = axis == Axis.vertical;
+    final children = <Widget>[
+      // Notion-style grip: drag to reorder, click arrows for one-step moves.
+      _TableReorderGrip(
+        axis: axis,
+        onReorderByDelta: onReorderByDelta,
+        color: editorTheme.mutedForeground.withValues(alpha: 0.72),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(1),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (onAlign != null) ...[
-              _TableAlignmentButton(
-                tooltip: 'Align left',
-                icon: Icons.format_align_left,
-                selected: activeAlignment == 'left',
-                onPressed: () =>
-                    onAlign!(activeAlignment == 'left' ? null : 'left'),
-              ),
-              const SizedBox(width: 1),
-              _TableAlignmentButton(
-                tooltip: 'Align center',
-                icon: Icons.format_align_center,
-                selected: activeAlignment == 'center',
-                onPressed: () =>
-                    onAlign!(activeAlignment == 'center' ? null : 'center'),
-              ),
-              const SizedBox(width: 1),
-              _TableAlignmentButton(
-                tooltip: 'Align right',
-                icon: Icons.format_align_right,
-                selected: activeAlignment == 'right',
-                onPressed: () =>
-                    onAlign!(activeAlignment == 'right' ? null : 'right'),
-              ),
-              const SizedBox(width: 3),
-            ],
-            _TableActionButton(
-              tooltip: addTooltip,
-              icon: Icons.add_rounded,
-              onPressed: onAdd,
+      if (onMoveEarlier != null || onMoveLater != null) ...[
+        _TableActionButton(
+          tooltip: isRow ? 'Move row up' : 'Move column left',
+          icon: isRow
+              ? Icons.keyboard_arrow_up_rounded
+              : Icons.keyboard_arrow_left_rounded,
+          onPressed: onMoveEarlier,
+        ),
+        _TableActionButton(
+          tooltip: isRow ? 'Move row down' : 'Move column right',
+          icon: isRow
+              ? Icons.keyboard_arrow_down_rounded
+              : Icons.keyboard_arrow_right_rounded,
+          onPressed: onMoveLater,
+        ),
+      ],
+      if (onAlign != null) ...[
+        _TableAlignmentButton(
+          tooltip: 'Align left',
+          icon: Icons.format_align_left,
+          selected: activeAlignment == 'left',
+          onPressed: () => onAlign!(activeAlignment == 'left' ? null : 'left'),
+        ),
+        _TableAlignmentButton(
+          tooltip: 'Align center',
+          icon: Icons.format_align_center,
+          selected: activeAlignment == 'center',
+          onPressed: () =>
+              onAlign!(activeAlignment == 'center' ? null : 'center'),
+        ),
+        _TableAlignmentButton(
+          tooltip: 'Align right',
+          icon: Icons.format_align_right,
+          selected: activeAlignment == 'right',
+          onPressed: () =>
+              onAlign!(activeAlignment == 'right' ? null : 'right'),
+        ),
+        SizedBox(width: isRow ? 0 : 2, height: isRow ? 2 : 0),
+      ],
+      _TableActionButton(
+        tooltip: addTooltip,
+        icon: Icons.add_rounded,
+        onPressed: onAdd,
+      ),
+      _TableActionButton(
+        tooltip: deleteTooltip,
+        icon: Icons.remove_rounded,
+        tone: _TableActionTone.destructive,
+        onPressed: onDelete,
+      ),
+    ];
+
+    return Material(
+      color: Colors.transparent,
+      elevation: 0,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Color.alphaBlend(
+            editorTheme.foreground.withValues(alpha: 0.03),
+            editorTheme.background,
+          ),
+          border: Border.all(color: editorTheme.border.withValues(alpha: 0.65)),
+          borderRadius: BorderRadius.circular(8),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.10),
+              blurRadius: 10,
+              offset: const Offset(0, 2),
             ),
-            const SizedBox(width: 1),
-            _TableActionButton(
-              tooltip: deleteTooltip,
-              icon: Icons.remove_rounded,
-              tone: _TableActionTone.destructive,
-              onPressed: onDelete,
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.04),
+              blurRadius: 2,
+              offset: const Offset(0, 1),
             ),
           ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: isRow
+              ? Column(mainAxisSize: MainAxisSize.min, children: children)
+              : Row(mainAxisSize: MainAxisSize.min, children: children),
+        ),
+      ),
+    );
+  }
+}
+
+/// Circular edge `+` for appending a row/column (Notion simple-table rails).
+class _TableEdgeAddButton extends StatefulWidget {
+  const _TableEdgeAddButton({required this.tooltip, required this.onPressed});
+
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  State<_TableEdgeAddButton> createState() => _TableEdgeAddButtonState();
+}
+
+class _TableEdgeAddButtonState extends State<_TableEdgeAddButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final editorTheme = BlockEditorThemeData.fromContext(context);
+    final fill = _hovered
+        ? editorTheme.primary.withValues(alpha: 0.14)
+        : Color.alphaBlend(
+            editorTheme.foreground.withValues(alpha: 0.04),
+            editorTheme.background,
+          );
+    final border = _hovered
+        ? editorTheme.primary.withValues(alpha: 0.45)
+        : editorTheme.border.withValues(alpha: 0.7);
+    final iconColor = _hovered
+        ? editorTheme.primary
+        : editorTheme.mutedForeground;
+    return BlockEditorTooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 450),
+      preferBelow: false,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) => widget.onPressed(),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 100),
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              color: fill,
+              border: Border.all(color: border),
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: _hovered ? 0.12 : 0.06),
+                  blurRadius: _hovered ? 8 : 4,
+                  offset: const Offset(0, 1),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: Icon(Icons.add_rounded, size: 15, color: iconColor),
+          ),
         ),
       ),
     );
@@ -5161,19 +6027,12 @@ class _TableAlignmentButton extends StatelessWidget {
         ? editorTheme.primary
         : editorTheme.mutedForeground;
     final background = selected
-        ? editorTheme.primary.withValues(alpha: 0.12)
+        ? editorTheme.primary.withValues(alpha: 0.14)
         : Colors.transparent;
-    return Tooltip(
+    return BlockEditorTooltip(
       message: tooltip,
       waitDuration: const Duration(milliseconds: 650),
-      showDuration: const Duration(milliseconds: 900),
       preferBelow: false,
-      verticalOffset: 8,
-      decoration: BoxDecoration(
-        color: editorTheme.foreground.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(editorTheme.radiusXs),
-      ),
-      textStyle: editorTheme.smallStyle.copyWith(color: editorTheme.background),
       child: Semantics(
         button: true,
         selected: selected,
@@ -5185,12 +6044,12 @@ class _TableAlignmentButton extends StatelessWidget {
             onPointerDown: (_) => onPressed(),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+                borderRadius: BorderRadius.circular(6),
                 color: background,
               ),
               child: SizedBox.square(
-                dimension: 18,
-                child: Icon(icon, size: 12, color: foreground),
+                dimension: 22,
+                child: Icon(icon, size: 13, color: foreground),
               ),
             ),
           ),
@@ -5281,17 +6140,10 @@ class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
         : destructive
         ? 0.08
         : 0.0;
-    return Tooltip(
+    return BlockEditorTooltip(
       message: widget.tooltip,
       waitDuration: const Duration(milliseconds: 650),
-      showDuration: const Duration(milliseconds: 900),
       preferBelow: false,
-      verticalOffset: 8,
-      decoration: BoxDecoration(
-        color: editorTheme.foreground.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(editorTheme.radiusXs),
-      ),
-      textStyle: editorTheme.smallStyle.copyWith(color: editorTheme.background),
       child: Semantics(
         button: true,
         enabled: enabled,
@@ -5319,14 +6171,14 @@ class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
                       ? accent.withValues(alpha: 0.22)
                       : Colors.transparent,
                 ),
-                borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+                borderRadius: BorderRadius.circular(6),
                 color: destructive
                     ? accent.withValues(alpha: fillAlpha)
                     : editorTheme.muted.withValues(alpha: fillAlpha),
               ),
               child: SizedBox.square(
-                dimension: 18,
-                child: Icon(widget.icon, size: 12, color: foreground),
+                dimension: 22,
+                child: Icon(widget.icon, size: 14, color: foreground),
               ),
             ),
           ),

@@ -106,7 +106,7 @@ void main() {
       expect(config.fontFamily, isNull);
       expect(config.fontFamilyFallback, isNull);
       expect(config.fontSize, isNull);
-      expect(config.showLineNumbers, isTrue);
+      expect(config.showLineNumbers, isFalse);
       expect(config.showLanguageSelector, isTrue);
       expect(config.tabSize, 2);
     });

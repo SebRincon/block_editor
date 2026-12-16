@@ -2,8 +2,13 @@ library;
 
 // ignore_for_file: prefer_interpolation_to_compose_strings
 
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
+import '../../rendering/embedded_document_editing.dart';
 
 import '../../rendering/embedded_text_editing_shortcuts.dart';
 import '../../rendering/source_syntax_highlighter.dart';
@@ -35,10 +40,10 @@ final class CodeFenceMetrics {
 
 /// Resolves mono style + layout metrics for fenced code blocks.
 ///
-/// Font **family** prefers host mono (IDE code editor stack). Font **size** and
-/// line height match the document body ([MarkdownDocumentThemeData.paragraphStyle])
-/// so fenced text reads at the same scale as surrounding prose — not the
-/// denser source-mode editor size.
+/// Font **family** prefers host mono (IDE code editor stack). Font **size**
+/// follows the Document Mono Ladder (14.5 comfortable) — not body 16 and not
+/// IDE source density 13 — so fences match inline code and stay subordinate
+/// to prose.
 CodeFenceMetrics resolveCodeFenceMetrics({
   required BlockEditorThemeData editorTheme,
   required MarkdownDocumentThemeData markdownTheme,
@@ -46,7 +51,7 @@ CodeFenceMetrics resolveCodeFenceMetrics({
   CodeBlockConfig? config,
 }) {
   final themeMono = editorTheme.monoStyle;
-  final body = markdownTheme.paragraphStyle;
+  final ladder = DocumentTypographyLadder.forDensity(markdownTheme.density);
   final fontFamily =
       hostStyle?.fontFamily ??
       config?.fontFamily ??
@@ -57,11 +62,10 @@ CodeFenceMetrics resolveCodeFenceMetrics({
       config?.fontFamilyFallback ??
       themeMono.fontFamilyFallback ??
       const <String>['monospace'];
-  // Body size first — config may still force a size; host mono size is ignored
-  // so IDE source density (e.g. 13px) does not shrink markdown fences.
-  final fontSize =
-      config?.fontSize ?? body.fontSize ?? hostStyle?.fontSize ?? 16.0;
-  final height = body.height ?? hostStyle?.height ?? themeMono.height ?? 1.58;
+  // Ladder first — host mono size is ignored so IDE source density (13) and
+  // body size (16) do not fight. Config may still force a size for demos.
+  final fontSize = config?.fontSize ?? ladder.monoSize;
+  final height = ladder.monoHeight;
   final baseStyle = (hostStyle ?? themeMono).copyWith(
     fontFamily: fontFamily,
     fontFamilyFallback: fontFamilyFallback,
@@ -196,12 +200,48 @@ class _CodeBlockWidget extends StatefulWidget {
 class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  late final _documentEditing = EmbeddedDocumentEditing(
+    _controller,
+    _focusNode,
+    () => widget.node.id,
+  );
   ValueChanged<bool>? _embeddedInputFocusChanged;
+  StreamSubscription<String>? _focusRequestSub;
   bool _reportedFocus = false;
+  bool _hovering = false;
+  bool _copiedFlash = false;
+
+  /// Common fence languages (Notion/Typora-style short list).
+  static const _languageOptions = <String>[
+    'plaintext',
+    'dart',
+    'javascript',
+    'typescript',
+    'python',
+    'go',
+    'rust',
+    'java',
+    'kotlin',
+    'swift',
+    'json',
+    'yaml',
+    'markdown',
+    'html',
+    'css',
+    'sql',
+    'shell',
+    'bash',
+    'c',
+    'cpp',
+    'csharp',
+  ];
 
   String get _code => _controller.text;
-  String get _language =>
-      widget.node.attributes['language'] as String? ?? 'plaintext';
+  String get _language {
+    final raw = widget.node.attributes['language'] as String? ?? '';
+    if (raw.trim().isEmpty) return 'plaintext';
+    return raw;
+  }
 
   @override
   void initState() {
@@ -209,7 +249,14 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     _controller = TextEditingController(text: _codeForNode(widget.node));
     _focusNode = FocusNode(
       onKeyEvent: (_, event) =>
-          handleEmbeddedTextEditingShortcut(_controller, event),
+          _documentEditing.historyKey(event) ??
+          handleEmbeddedTextEditingShortcut(
+            _controller,
+            event,
+            // Word/line deletes update the controller without TextField.onChanged —
+            // must rebuild the highlight overlay + emit CodeBlockChangedEvent.
+            onTextChanged: _handleChanged,
+          ),
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -217,17 +264,27 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _embeddedInputFocusChanged = BlockEditorScope.maybeOf(
-      context,
-    )?.onEmbeddedInputFocusChanged;
+    final scope = BlockEditorScope.maybeOf(context);
+    _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
+    _documentEditing.bind(scope?.controller);
+    final controller = scope?.controller;
+    // Rebind when scope controller becomes available (slash insert → focus).
+    _focusRequestSub?.cancel();
+    _focusRequestSub = controller?.focusRequests.listen((blockId) {
+      if (!mounted || blockId != widget.node.id) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (!_focusNode.hasFocus) _focusNode.requestFocus();
+      });
+    });
   }
 
   @override
   void didUpdateWidget(covariant _CodeBlockWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextCode = _codeForNode(widget.node);
-    if (!_focusNode.hasFocus && nextCode != _controller.text) {
-      _controller.text = nextCode;
+    if (nextCode != _codeForNode(oldWidget.node)) {
+      _documentEditing.sync(nextCode);
     }
   }
 
@@ -236,6 +293,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _focusRequestSub?.cancel();
+    _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -254,6 +313,54 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     widget.onEvent(CodeBlockChangedEvent(blockId: widget.node.id, text: value));
   }
 
+  Future<void> _copyCode() async {
+    final text = _code;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copiedFlash = true);
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    if (mounted) setState(() => _copiedFlash = false);
+  }
+
+  Future<void> _pickLanguage(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
+    final selected = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        topLeft.dx,
+        topLeft.dy + box.size.height + 4,
+        topLeft.dx + 200,
+        topLeft.dy,
+      ),
+      items: [
+        for (final lang in _languageOptions)
+          PopupMenuItem<String>(
+            value: lang,
+            child: Text(
+              lang,
+              style: TextStyle(
+                fontWeight: lang == _language
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+              ),
+            ),
+          ),
+      ],
+    );
+    if (selected == null || selected == _language || !mounted) return;
+    widget.onEvent(
+      CustomBlockEvent(
+        blockId: widget.node.id,
+        eventType: 'code_language_set',
+        payload: selected == 'plaintext' ? '' : selected,
+      ),
+    );
+  }
+
   int get _lineCount {
     if (_code.isEmpty) return 1;
     return '\n'.allMatches(_code).length + 1;
@@ -269,8 +376,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     // adapter/listenable, then re-subscribe if one appears after the first
     // highlight call (cold TextMate path).
     final content = _buildFenceBody(context, scope);
-    final highlightListenable = scope?.sourceEditingConfig
-        ?.highlightListenable
+    final highlightListenable = scope?.sourceEditingConfig?.highlightListenable
         ?.call(widget.node.id);
     if (highlightListenable == null) return content;
     return ListenableBuilder(
@@ -292,7 +398,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       config: config,
     );
     final textStyle = metrics.baseStyle;
-    final showLineNumbers = config?.showLineNumbers ?? true;
+    // Spec 080: line numbers off by default for note-like density.
+    final showLineNumbers = config?.showLineNumbers ?? false;
     final showLanguageSelector = config?.showLanguageSelector ?? true;
     final highlightedCode = buildHighlightedCodeSpan(
       _code,
@@ -304,155 +411,239 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       markdownTheme: markdownTheme,
     );
     final transparentTextStyle = metrics.transparentStyle;
+    final horizontalPad = markdownTheme.scaleSurfaceDimension(28); // 14+14
+    final lineNumberGap = showLineNumbers
+        ? markdownTheme.scaleSurfaceDimension(16)
+        : 0.0;
+    final lineNumberWidth = showLineNumbers
+        ? measureLongestLineWidth('$_lineCount', metrics.lineNumberStyle) +
+              lineNumberGap
+        : 0.0;
+    final languageChipWidth = showLanguageSelector
+        ? measureLongestLineWidth(_language, metrics.labelStyle) +
+              markdownTheme.scaleSurfaceDimension(20)
+        : 0.0;
+    final codeWidth = measureLongestLineWidth(
+      _code.isEmpty ? ' ' : _code,
+      textStyle,
+    );
+    // Caret + language chip should not force the card past content need.
+    final contentNeed =
+        codeWidth + lineNumberWidth + horizontalPad + 12 /* caret */;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: markdownTheme.codeBlockBackground,
-        borderRadius: BorderRadius.all(Radius.circular(editorTheme.radiusMd)),
-        border: Border.all(color: markdownTheme.codeBlockBorder),
-      ),
-      child: Padding(
-        padding: markdownTheme.scaleSurfaceInsets(
-          const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        ),
-        child: Stack(
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (showLanguageSelector)
-                  SizedBox(height: markdownTheme.scaleSurfaceDimension(24)),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (showLineNumbers)
-                      Padding(
-                        padding: EdgeInsets.only(
-                          right: markdownTheme.scaleSurfaceDimension(16),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: List.generate(
-                            _lineCount,
-                            (i) => Text(
-                              '${i + 1}',
-                              style: metrics.lineNumberStyle.copyWith(
-                                color: markdownTheme.codeBlockMutedForeground,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // During a split or window restore the available width may be
+        // smaller than even the language chip. The pane always wins.
+        final width = math.min(
+          constraints.maxWidth,
+          math.max(
+            contentNeed,
+            math.max(160.0, languageChipWidth + horizontalPad),
+          ),
+        );
+        final showChrome = _hovering || _focusNode.hasFocus || _copiedFlash;
+        return MouseRegion(
+          onEnter: (_) => setState(() => _hovering = true),
+          onExit: (_) => setState(() => _hovering = false),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SizedBox(
+              width: width,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: markdownTheme.codeBlockBackground,
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(editorTheme.radiusMd),
+                  ),
+                  border: Border.all(color: markdownTheme.codeBlockBorder),
+                ),
+                child: Padding(
+                  padding: markdownTheme.scaleSurfaceInsets(
+                    const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                  ),
+                  child: Stack(
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // Reserve header row so copy/language never reflow text.
+                          SizedBox(
+                            height: markdownTheme.scaleSurfaceDimension(24),
+                          ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (showLineNumbers)
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    right: lineNumberGap,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: List.generate(
+                                      _lineCount,
+                                      (i) => Text(
+                                        '${i + 1}',
+                                        style: metrics.lineNumberStyle.copyWith(
+                                          color: markdownTheme
+                                              .codeBlockMutedForeground,
+                                        ),
+                                        textHeightBehavior:
+                                            metrics.textHeightBehavior,
+                                        strutStyle: metrics.strutStyle,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              Expanded(
+                                child: readOnly
+                                    ? SelectableText.rich(
+                                        highlightedCode,
+                                        textHeightBehavior:
+                                            metrics.textHeightBehavior,
+                                        strutStyle: metrics.strutStyle,
+                                      )
+                                    : Material(
+                                        color: Colors.transparent,
+                                        // Field under glyphs: selection paints under
+                                        // Text.rich so highlights never wash out tokens.
+                                        child: Stack(
+                                          alignment:
+                                              AlignmentDirectional.topStart,
+                                          children: [
+                                            TextSelectionTheme(
+                                              data: _embeddedCodeSelectionTheme(
+                                                context,
+                                                editorTheme,
+                                              ),
+                                              child: TextField(
+                                                controller: _controller,
+                                                focusNode: _focusNode,
+                                                minLines: _lineCount,
+                                                maxLines: null,
+                                                keyboardType:
+                                                    TextInputType.multiline,
+                                                textInputAction:
+                                                    TextInputAction.newline,
+                                                style: transparentTextStyle,
+                                                strutStyle: metrics.strutStyle,
+                                                cursorColor:
+                                                    BlockEditorScope.maybeOf(
+                                                      context,
+                                                    )?.cursorColor ??
+                                                    editorTheme.cursor,
+                                                cursorHeight:
+                                                    (textStyle.fontSize ??
+                                                        DocumentTypographyLadder
+                                                            .comfortable
+                                                            .monoSize) *
+                                                    (textStyle.height ??
+                                                        DocumentTypographyLadder
+                                                            .comfortable
+                                                            .monoHeight),
+                                                cursorWidth: 2,
+                                                decoration:
+                                                    _embeddedCodeInputDecoration(),
+                                                onChanged: _handleChanged,
+                                              ),
+                                            ),
+                                            IgnorePointer(
+                                              child: Text.rich(
+                                                highlightedCode,
+                                                textHeightBehavior:
+                                                    metrics.textHeightBehavior,
+                                                strutStyle: metrics.strutStyle,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                               ),
-                              textHeightBehavior: metrics.textHeightBehavior,
-                              strutStyle: metrics.strutStyle,
+                            ],
+                          ),
+                        ],
+                      ),
+                      Positioned(
+                        top: 0,
+                        right: 0,
+                        child: AnimatedOpacity(
+                          opacity: showChrome ? 1 : 0,
+                          duration: const Duration(milliseconds: 120),
+                          child: IgnorePointer(
+                            ignoring: !showChrome,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _CodeFenceChromeButton(
+                                  tooltip: _copiedFlash ? 'Copied' : 'Copy',
+                                  icon: _copiedFlash
+                                      ? Icons.check
+                                      : Icons.copy_outlined,
+                                  onTap: _copyCode,
+                                  editorTheme: editorTheme,
+                                  markdownTheme: markdownTheme,
+                                ),
+                                if (showLanguageSelector) ...[
+                                  SizedBox(
+                                    width: markdownTheme.scaleSurfaceDimension(
+                                      6,
+                                    ),
+                                  ),
+                                  Builder(
+                                    builder: (chipContext) {
+                                      return GestureDetector(
+                                        onTap: readOnly
+                                            ? null
+                                            : () => _pickLanguage(chipContext),
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: editorTheme.background
+                                                .withValues(alpha: 0.66),
+                                            border: Border.all(
+                                              color: markdownTheme
+                                                  .codeBlockBorder
+                                                  .withValues(alpha: 0.72),
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              editorTheme.radiusSm,
+                                            ),
+                                          ),
+                                          child: Padding(
+                                            padding: markdownTheme
+                                                .scaleSurfaceInsets(
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 7,
+                                                    vertical: 3,
+                                                  ),
+                                                ),
+                                            child: Text(
+                                              _language,
+                                              style: metrics.labelStyle.copyWith(
+                                                color: markdownTheme
+                                                    .codeBlockMutedForeground,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                         ),
                       ),
-                    Expanded(
-                      child: readOnly
-                          ? SelectableText.rich(
-                              highlightedCode,
-                              textHeightBehavior: metrics.textHeightBehavior,
-                              strutStyle: metrics.strutStyle,
-                            )
-                          : Material(
-                              color: Colors.transparent,
-                              // Field under glyphs: selection paints under
-                              // Text.rich so highlights never wash out tokens.
-                              child: Stack(
-                                alignment: AlignmentDirectional.topStart,
-                                children: [
-                                  TextSelectionTheme(
-                                    data: _embeddedCodeSelectionTheme(
-                                      context,
-                                      editorTheme,
-                                    ),
-                                    child: TextField(
-                                      controller: _controller,
-                                      focusNode: _focusNode,
-                                      minLines: _lineCount,
-                                      maxLines: null,
-                                      keyboardType: TextInputType.multiline,
-                                      textInputAction: TextInputAction.newline,
-                                      style: transparentTextStyle,
-                                      // TextField has no textHeightBehavior
-                                      // param on this Flutter line; strut +
-                                      // shared style/height keep overlay
-                                      // alignment (W1 contract).
-                                      strutStyle: metrics.strutStyle,
-                                      cursorColor:
-                                          BlockEditorScope.maybeOf(
-                                            context,
-                                          )?.cursorColor ??
-                                          editorTheme.cursor,
-                                      // Match body caret height (stable size).
-                                      cursorHeight:
-                                          (markdownTheme
-                                                  .paragraphStyle
-                                                  .fontSize ??
-                                              16) *
-                                          (markdownTheme
-                                                  .paragraphStyle
-                                                  .height ??
-                                              1.58),
-                                      cursorWidth: 2,
-                                      decoration:
-                                          _embeddedCodeInputDecoration(),
-                                      onChanged: _handleChanged,
-                                    ),
-                                  ),
-                                  IgnorePointer(
-                                    child: Text.rich(
-                                      highlightedCode,
-                                      textHeightBehavior:
-                                          metrics.textHeightBehavior,
-                                      strutStyle: metrics.strutStyle,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            if (showLanguageSelector)
-              Positioned(
-                top: 0,
-                right: 0,
-                child: GestureDetector(
-                  onTap: () => widget.onEvent(
-                    CustomBlockEvent(
-                      blockId: widget.node.id,
-                      eventType: 'code_language_change_requested',
-                      payload: _language,
-                    ),
-                  ),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: editorTheme.background.withValues(alpha: 0.66),
-                      border: Border.all(
-                        color: markdownTheme.codeBlockBorder.withValues(
-                          alpha: 0.72,
-                        ),
-                      ),
-                      borderRadius: BorderRadius.circular(editorTheme.radiusSm),
-                    ),
-                    child: Padding(
-                      padding: markdownTheme.scaleSurfaceInsets(
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      ),
-                      child: Text(
-                        _language,
-                        style: metrics.labelStyle.copyWith(
-                          color: markdownTheme.codeBlockMutedForeground,
-                        ),
-                      ),
-                    ),
+                    ],
                   ),
                 ),
               ),
-          ],
-        ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -491,6 +682,55 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       baseStyle: baseStyle,
       editorTheme: editorTheme,
       markdownTheme: markdownTheme,
+    );
+  }
+}
+
+class _CodeFenceChromeButton extends StatelessWidget {
+  const _CodeFenceChromeButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    required this.editorTheme,
+    required this.markdownTheme,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final BlockEditorThemeData editorTheme;
+  final MarkdownDocumentThemeData markdownTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: editorTheme.background.withValues(alpha: 0.66),
+              border: Border.all(
+                color: markdownTheme.codeBlockBorder.withValues(alpha: 0.72),
+              ),
+              borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+            ),
+            child: Padding(
+              padding: markdownTheme.scaleSurfaceInsets(
+                const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              ),
+              child: Icon(
+                icon,
+                size: 14,
+                color: markdownTheme.codeBlockMutedForeground,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -10,16 +10,17 @@ Widget wrap(Widget child) {
 }
 
 Finder findHighlightPaint() {
-  return find.byWidgetPredicate(
-    (widget) =>
-        widget is CustomPaint &&
-        widget.foregroundPainter is SelectionHighlightPainter,
-  );
+  return find.byWidgetPredicate((widget) {
+    if (widget is! CustomPaint) return false;
+    return widget.painter is SelectionHighlightPainter ||
+        widget.foregroundPainter is SelectionHighlightPainter;
+  });
 }
 
 SelectionHighlightPainter highlightPainterOf(WidgetTester tester) {
   final customPaint = tester.widget<CustomPaint>(findHighlightPaint());
-  return customPaint.foregroundPainter! as SelectionHighlightPainter;
+  return (customPaint.painter ?? customPaint.foregroundPainter)!
+      as SelectionHighlightPainter;
 }
 
 void main() {
@@ -67,8 +68,38 @@ void main() {
         ),
       );
       final painter = highlightPainterOf(tester);
-      expect(painter.color, const Color(0x663B82F6));
+      expect(painter.color, const Color(0x383B82F6));
       expect(painter.isCovered, isTrue);
+    });
+
+    testWidgets('paints behind content by default (prose-readable)', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        wrap(
+          const BlockSelectionOverlay(isCovered: true, child: Text('content')),
+        ),
+      );
+      final paint = tester.widget<CustomPaint>(findHighlightPaint());
+      expect(paint.painter, isA<SelectionHighlightPainter>());
+      expect(paint.foregroundPainter, isNull);
+    });
+
+    testWidgets('paints over content when paintOverContent is true', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        wrap(
+          const BlockSelectionOverlay(
+            isCovered: true,
+            paintOverContent: true,
+            child: Text('content'),
+          ),
+        ),
+      );
+      final paint = tester.widget<CustomPaint>(findHighlightPaint());
+      expect(paint.foregroundPainter, isA<SelectionHighlightPainter>());
+      expect(paint.painter, isNull);
     });
 
     testWidgets('uses supplied highlight color', (tester) async {

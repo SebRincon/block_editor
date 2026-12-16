@@ -1,5 +1,7 @@
 library;
 
+import 'package:characters/characters.dart';
+
 import 'package:block_editor/block_editor.dart';
 
 /// Performs all character-level editing operations on a [BlockController].
@@ -80,9 +82,7 @@ class EditorEditingOperations {
       type: source.type,
       attributes: cleaned,
       delta: source.delta,
-      children: source.children
-          .map(_freshPastedBlock)
-          .toList(growable: false),
+      children: source.children.map(_freshPastedBlock).toList(growable: false),
     );
   }
 
@@ -101,7 +101,10 @@ class EditorEditingOperations {
     final after = delta.slice(offset, length);
     // Empty host blocks (paragraph or empty structural) can be replaced by
     // the first pasted block so we never leave a blank sibling behind.
-    final atEmptyHost = before.isEmpty && after.isEmpty && delta.isEmpty;
+    final atEmptyHost =
+        node.type == BlockTypes.paragraph &&
+        node.children.isEmpty &&
+        delta.isEmpty;
 
     if (atEmptyHost) {
       final first = blocks.first;
@@ -117,29 +120,26 @@ class EditorEditingOperations {
       );
       var prevId = blockId;
       for (var i = 1; i < blocks.length; i++) {
-        controller.insertAfter(prevId, blocks[i]);
+        controller.insertSibling(prevId, blocks[i]);
         prevId = blocks[i].id;
       }
       final last = blocks.last;
       final end = last.delta?.plainText.length ?? 0;
-      controller.collapseSelection(last.id, end);
+      controller.collapseSelection(blocks.length == 1 ? blockId : last.id, end);
       return;
     }
 
     // Keep text before the caret in the current block; append the rest after
     // the pasted sequence as a trailing paragraph when needed.
-    controller.updateDelta(blockId, before);
+    if (_joinable(node)) controller.updateDelta(blockId, before);
     var prevId = blockId;
     for (final block in blocks) {
-      controller.insertAfter(prevId, block);
+      controller.insertSibling(prevId, block);
       prevId = block.id;
     }
-    if (!after.isEmpty) {
-      final trailing = BlockNode(
-        type: BlockTypes.paragraph,
-        delta: after,
-      );
-      controller.insertAfter(prevId, trailing);
+    if (_joinable(node) && after.isNotEmpty) {
+      final trailing = BlockNode(type: BlockTypes.paragraph, delta: after);
+      controller.insertSibling(prevId, trailing);
     }
     final lastPasted = blocks.last;
     final end = lastPasted.delta?.plainText.length ?? 0;
@@ -184,11 +184,21 @@ class EditorEditingOperations {
   ///
   /// When the selection is expanded, the selected range is deleted first and
   /// [character] replaces it (standard editor type-over-selection).
+  ///
+  /// After insert, completing a Markdown wrap (`**bold**`, `` `code` ``,
+  /// `~~strike~~`, `*em*` / `_em_`) applies the mark and strips delimiters
+  /// as a single undo step (Spec 081 Wave A).
   void insertCharacter(String character) {
     if (character.isEmpty) return;
     final sel = controller.selection;
     if (sel is ExpandedSelection) {
-      _deleteSelectedRange(sel);
+      controller.runBatch(() {
+        _deleteSelectedRange(sel);
+        if (controller.selection is CollapsedSelection) {
+          insertCharacter(character);
+        }
+      });
+      return;
     }
     final afterDelete = controller.selection;
     if (afterDelete is! CollapsedSelection) return;
@@ -198,13 +208,39 @@ class EditorEditingOperations {
     if (node == null) return;
     final delta = node.delta ?? TextDelta.empty();
     if (character == ' ' && _tryApplyMarkdownShortcut(node, offset)) return;
+    if (_tryInsertWithWrapAutoformat(node, offset, character)) return;
     final baseAttrs = _attributesAtOffset(delta.ops, offset);
     final mergedAttrs = _mergePending(baseAttrs);
     final newOps = _insertIntoOps(delta.ops, offset, character, mergedAttrs);
     _pending = const InlineAttributes();
     controller.updateDelta(blockId, TextDelta(newOps));
-    controller.collapseSelection(blockId, offset + character.length);
+    controller.collapseSelection(
+      blockId,
+      offset + character.length,
+      afterTyping: true,
+    );
   }
+
+  // Only prose blocks may share a text delta. A fence, table, image or
+  // container owns data that cannot be represented by a paragraph join.
+  bool _joinable(BlockNode node) =>
+      node.children.isEmpty &&
+      kTurnIntoTextLikeTypes.contains(node.type) &&
+      node.type != BlockTypes.code &&
+      node.type != BlockTypes.callout &&
+      node.type != BlockTypes.toggle;
+
+  // Model offsets are UTF-16. Expanding one code unit to a CharacterRange
+  // also repairs a cursor supplied in the middle of a grapheme cluster.
+  static (int, int) _characterAt(String text, int index) {
+    if (text.isEmpty) return (0, 0);
+    final start = index.clamp(0, text.length - 1);
+    final range = CharacterRange.at(text, start, start + 1);
+    return (range.stringBeforeLength, text.length - range.stringAfterLength);
+  }
+
+  String _textOf(String id) =>
+      controller.document.findById(id)?.delta?.plainText ?? '';
 
   /// Deletes the character before the cursor or the selected range.
   void backspace() {
@@ -221,22 +257,47 @@ class EditorEditingOperations {
     if (offset == 0 && _handleListBackspace(node)) return;
     if (offset > 0) {
       final delta = node.delta ?? TextDelta.empty();
-      final newOps = _deleteRangeFromOps(delta.ops, offset - 1, offset);
+      final (start, end) = _characterAt(delta.plainText, offset - 1);
+      final newOps = _deleteRangeFromOps(delta.ops, start, end);
       controller.updateDelta(blockId, TextDelta(newOps));
-      controller.collapseSelection(blockId, offset - 1);
+      controller.collapseSelection(blockId, start);
       return;
     }
-    final blocks = controller.document.blocks;
-    final index = blocks.indexWhere((b) => b.id == blockId);
-    if (index == 0) return;
-    final prevNode = blocks[index - 1];
-    if (prevNode.delta == null) return;
-    final prevDelta = prevNode.delta!;
+    // Sibling-aware: a nested block merges with its previous sibling inside
+    // the same container. indexWhere over root blocks returns -1 for nested
+    // blocks, which used to index blocks[-2] and crash.
+    final siblings = controller.siblingsOf(blockId);
+    final index = siblings.indexWhere((b) => b.id == blockId);
+    if (index < 0) return;
+    if (index == 0) {
+      // First child of a container: lift it out to sit after the container
+      // (Notion's un-nest), rather than merging into the container's own text.
+      final parentId = controller.parentIdOf(blockId);
+      if (parentId == null) return;
+      final lifted = BlockNode(
+        type: node.type,
+        attributes: Map.of(node.attributes),
+        delta: node.delta,
+        children: node.children,
+      );
+      controller.runBatch(() {
+        controller.delete(blockId);
+        if (controller.insertSibling(parentId, lifted)) {
+          controller.collapseSelection(lifted.id, 0);
+        }
+      });
+      return;
+    }
+    final prevNode = siblings[index - 1];
+    if (!_joinable(prevNode) || !_joinable(node)) return;
+    final prevDelta = prevNode.delta ?? TextDelta.empty();
     final joinOffset = prevDelta.plainText.length;
     final thisDelta = node.delta ?? TextDelta.empty();
-    controller.updateDelta(prevNode.id, prevDelta.concat(thisDelta));
-    controller.delete(blockId);
-    controller.collapseSelection(prevNode.id, joinOffset);
+    controller.runBatch(() {
+      controller.updateDelta(prevNode.id, prevDelta.concat(thisDelta));
+      controller.delete(blockId);
+      controller.collapseSelection(prevNode.id, joinOffset);
+    });
   }
 
   /// Deletes the character at the cursor or the selected range.
@@ -253,23 +314,133 @@ class EditorEditingOperations {
     if (node == null) return;
     final delta = node.delta ?? TextDelta.empty();
     if (offset < delta.plainText.length) {
-      final newOps = _deleteRangeFromOps(delta.ops, offset, offset + 1);
+      final (start, end) = _characterAt(delta.plainText, offset);
+      final newOps = _deleteRangeFromOps(delta.ops, start, end);
       controller.updateDelta(blockId, TextDelta(newOps));
-      controller.collapseSelection(blockId, offset);
+      controller.collapseSelection(blockId, start);
       return;
     }
-    final blocks = controller.document.blocks;
-    final index = blocks.indexWhere((b) => b.id == blockId);
-    if (index == blocks.length - 1) return;
-    final nextNode = blocks[index + 1];
+    // Sibling-aware: joining pulls in the next block inside the same
+    // container. Root-only indexWhere returned -1 for nested blocks, which
+    // silently merged blocks[0] — the wrong block entirely.
+    final siblings = controller.siblingsOf(blockId);
+    final index = siblings.indexWhere((b) => b.id == blockId);
+    if (index < 0 || index == siblings.length - 1) return;
+    final nextNode = siblings[index + 1];
+    if (!_joinable(nextNode) || !_joinable(node)) return;
     final nextDelta = nextNode.delta ?? TextDelta.empty();
-    controller.updateDelta(blockId, delta.concat(nextDelta));
-    controller.delete(nextNode.id);
+    controller.runBatch(() {
+      controller.updateDelta(blockId, delta.concat(nextDelta));
+      controller.delete(nextNode.id);
+      controller.collapseSelection(blockId, offset);
+    });
+  }
+
+  /// Deletes the previous word (Option/Ctrl+Backspace).
+  void deleteWordBackward() {
+    final sel = controller.selection;
+    if (sel is ExpandedSelection) {
+      _deleteSelectedRange(sel);
+      return;
+    }
+    if (sel is! CollapsedSelection) return;
+    final blockId = sel.point.blockId;
+    final offset = sel.point.offset;
+    if (offset == 0) {
+      backspace();
+      return;
+    }
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final delta = node.delta ?? TextDelta.empty();
+    final text = delta.plainText;
+    final start = _prevWordBoundary(text, offset);
+    if (start >= offset) return;
+    final newOps = _deleteRangeFromOps(delta.ops, start, offset);
+    controller.updateDelta(blockId, TextDelta(newOps));
+    controller.collapseSelection(blockId, start);
+  }
+
+  /// Deletes the next word (Option/Ctrl+Delete).
+  void deleteWordForward() {
+    final sel = controller.selection;
+    if (sel is ExpandedSelection) {
+      _deleteSelectedRange(sel);
+      return;
+    }
+    if (sel is! CollapsedSelection) return;
+    final blockId = sel.point.blockId;
+    final offset = sel.point.offset;
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final delta = node.delta ?? TextDelta.empty();
+    final text = delta.plainText;
+    if (offset >= text.length) {
+      delete();
+      return;
+    }
+    final end = _nextWordBoundary(text, offset);
+    if (end <= offset) return;
+    final newOps = _deleteRangeFromOps(delta.ops, offset, end);
+    controller.updateDelta(blockId, TextDelta(newOps));
+    controller.collapseSelection(blockId, offset);
+  }
+
+  /// Deletes from the caret to the start of the current block (Cmd+Backspace).
+  void deleteToLineStart() {
+    final sel = controller.selection;
+    if (sel is ExpandedSelection) {
+      _deleteSelectedRange(sel);
+      return;
+    }
+    if (sel is! CollapsedSelection) return;
+    final blockId = sel.point.blockId;
+    final offset = sel.point.offset;
+    if (offset == 0) {
+      backspace();
+      return;
+    }
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final delta = node.delta ?? TextDelta.empty();
+    final newOps = _deleteRangeFromOps(delta.ops, 0, offset);
+    controller.updateDelta(blockId, TextDelta(newOps));
+    controller.collapseSelection(blockId, 0);
+  }
+
+  /// Deletes from the caret to the end of the current block (Cmd+Delete).
+  void deleteToLineEnd() {
+    final sel = controller.selection;
+    if (sel is ExpandedSelection) {
+      _deleteSelectedRange(sel);
+      return;
+    }
+    if (sel is! CollapsedSelection) return;
+    final blockId = sel.point.blockId;
+    final offset = sel.point.offset;
+    final node = controller.document.findById(blockId);
+    if (node == null) return;
+    final delta = node.delta ?? TextDelta.empty();
+    final text = delta.plainText;
+    if (offset >= text.length) {
+      delete();
+      return;
+    }
+    final newOps = _deleteRangeFromOps(delta.ops, offset, text.length);
+    controller.updateDelta(blockId, TextDelta(newOps));
     controller.collapseSelection(blockId, offset);
   }
 
   /// Splits the current block at the cursor or transforms an empty list block.
-  void insertNewline() {
+  ///
+  /// When the current paragraph is only a thematic break marker (`---`,
+  /// `***`, `___`, GFM-style), converts it to a divider and opens a new
+  /// paragraph below (Spec 081 Wave A).
+  void insertNewline() => controller.runBatch(_splitBlock);
+
+  void _splitBlock() {
+    final selection = controller.selection;
+    if (selection is ExpandedSelection) _deleteSelectedRange(selection);
     final sel = controller.selection;
     if (sel is! CollapsedSelection) return;
     final blockId = sel.point.blockId;
@@ -277,6 +448,32 @@ class EditorEditingOperations {
     final node = controller.document.findById(blockId);
     if (node == null) return;
     final delta = node.delta ?? TextDelta.empty();
+    if (_tryConvertHorizontalRule(node, offset)) return;
+
+    // Enter from a toggle's summary drops into its body (Notion): a generic
+    // split would otherwise mint a second toggle. Start the body when empty,
+    // else put the caret at the end of the first child.
+    if (node.type == BlockTypes.toggle && offset >= delta.plainText.length) {
+      if (node.children.isEmpty) {
+        final child = BlockNode(
+          type: BlockTypes.paragraph,
+          delta: TextDelta.empty(),
+        );
+        controller.runBatch(() {
+          if (controller.appendChild(blockId, child)) {
+            controller.collapseSelection(child.id, 0);
+          }
+        });
+      } else {
+        final first = node.children.first;
+        controller.collapseSelection(
+          first.id,
+          first.delta?.plainText.length ?? 0,
+        );
+      }
+      return;
+    }
+
     final isListType = _isListType(node.type);
     if (isListType && delta.isEmpty) {
       if (_dedentEmptyListItem(node)) return;
@@ -284,6 +481,29 @@ class EditorEditingOperations {
       controller.collapseSelection(blockId, 0);
       return;
     }
+    // Styling belongs to the text, not the line (Notion model): Enter at
+    // the start of a non-empty block inserts an empty line ABOVE and the
+    // block moves down unchanged, caret staying with its text. Lists
+    // continue their own type; everything else gets a plain paragraph.
+    if (offset == 0 && delta.plainText.isNotEmpty) {
+      final above = BlockNode(
+        type: isListType ? node.type : BlockTypes.paragraph,
+        attributes: {
+          if (isListType) ..._indentAttributes(node),
+          if (node.type == BlockTypes.todo) 'checked': false,
+        },
+        delta: TextDelta.empty(),
+      );
+      if (!controller.insertSibling(blockId, above, before: true)) {
+        final blocks = controller.document.blocks;
+        final index = blocks.indexWhere((b) => b.id == blockId);
+        if (index < 0) return;
+        controller.insertAt(index, above);
+      }
+      controller.collapseSelection(blockId, 0);
+      return;
+    }
+
     final isHeading =
         node.type == BlockTypes.heading1 ||
         node.type == BlockTypes.heading2 ||
@@ -291,21 +511,33 @@ class EditorEditingOperations {
         node.type == BlockTypes.heading4 ||
         node.type == BlockTypes.heading5 ||
         node.type == BlockTypes.heading6;
-    final newType = isHeading ? BlockTypes.paragraph : node.type;
     final length = delta.plainText.length;
     final before = delta.slice(0, offset);
     final after = delta.slice(offset, length);
+    // Enter at the END of a heading starts plain prose below; a mid-text
+    // split keeps the tail's heading styling with the tail (text owns its
+    // styling — same rule as the offset-0 branch above).
+    final endEnter = after.plainText.isEmpty;
+    final newType = (isHeading && endEnter) || node.type == BlockTypes.toggle
+        ? BlockTypes.paragraph
+        : node.type;
     controller.updateDelta(blockId, before);
     final newNode = BlockNode(
       type: newType,
-      attributes: isHeading
-          ? const {}
-          : (Map.of(node.attributes)..remove('checked')),
+      attributes: newType == node.type
+          ? (Map.of(node.attributes)
+              ..remove('checked')
+              ..removeWhere((key, _) => key.startsWith('source')))
+          : const {},
       delta: after,
     );
-    final blocks = controller.document.blocks;
-    final index = blocks.indexWhere((b) => b.id == blockId);
-    controller.insertAt(index + 1, newNode);
+    // Sibling-aware: a split inside a toggle's child stays inside the toggle.
+    if (!controller.insertSibling(blockId, newNode)) {
+      final blocks = controller.document.blocks;
+      final index = blocks.indexWhere((b) => b.id == blockId);
+      if (index < 0) return;
+      controller.insertAt(index + 1, newNode);
+    }
     controller.collapseSelection(newNode.id, 0);
   }
 
@@ -370,6 +602,252 @@ class EditorEditingOperations {
     return true;
   }
 
+  /// Eligible prose-like blocks for wrap autoformat (not fences / raw / table).
+  bool _allowsInlineWrapAutoformat(String type) {
+    return type == BlockTypes.paragraph ||
+        type == BlockTypes.heading1 ||
+        type == BlockTypes.heading2 ||
+        type == BlockTypes.heading3 ||
+        type == BlockTypes.heading4 ||
+        type == BlockTypes.heading5 ||
+        type == BlockTypes.heading6 ||
+        type == BlockTypes.quote ||
+        type == BlockTypes.callout ||
+        type == BlockTypes.bulletList ||
+        type == BlockTypes.numberedList ||
+        type == BlockTypes.todo;
+  }
+
+  bool _couldCloseWrapDelimiter(String character) {
+    return character == '*' ||
+        character == '_' ||
+        character == '`' ||
+        character == '~';
+  }
+
+  /// Inserts [character] and, if it completes a wrap, strips delimiters and
+  /// applies the mark in one undo batch.
+  bool _tryInsertWithWrapAutoformat(
+    BlockNode node,
+    int offset,
+    String character,
+  ) {
+    if (!_allowsInlineWrapAutoformat(node.type)) return false;
+    if (!_couldCloseWrapDelimiter(character)) return false;
+
+    final delta = node.delta ?? TextDelta.empty();
+    final text = delta.plainText;
+    if (offset < 0 || offset > text.length) return false;
+
+    final prospective =
+        text.substring(0, offset) + character + text.substring(offset);
+    final caret = offset + character.length;
+    final match = _matchWrapEndingAt(prospective, caret);
+    if (match == null) return false;
+
+    final baseAttrs = _attributesAtOffset(delta.ops, offset);
+    final mergedAttrs = _mergePending(baseAttrs);
+
+    controller.runBatch(() {
+      final afterInsertOps = _insertIntoOps(
+        delta.ops,
+        offset,
+        character,
+        mergedAttrs,
+      );
+      final afterInsert = TextDelta(afterInsertOps);
+      final before = afterInsert.slice(0, match.openStart);
+      final body = afterInsert.slice(match.bodyStart, match.bodyEnd);
+      final after = afterInsert.slice(
+        match.closeEnd,
+        afterInsert.plainText.length,
+      );
+      final marked = _forceInlineMark(body, match.attributes);
+      final result = before.concat(marked).concat(after);
+      _pending = const InlineAttributes();
+      controller.updateDelta(node.id, result);
+      controller.collapseSelection(
+        node.id,
+        match.openStart + (match.bodyEnd - match.bodyStart),
+      );
+    });
+    return true;
+  }
+
+  /// Finds a Markdown wrap that ends exactly at [end] (caret after insert).
+  ///
+  /// Longest delimiters first: `**`, `~~`, then `` ` ``, then `*` / `_`.
+  _WrapAutoformatMatch? _matchWrapEndingAt(String text, int end) {
+    if (end <= 0 || end > text.length) return null;
+    final slice = text.substring(0, end);
+
+    final bold = _matchDelimitedWrap(
+      slice,
+      open: '**',
+      close: '**',
+      attributes: const InlineAttributes(bold: true),
+      bodyForbidden: null,
+    );
+    if (bold != null) return bold;
+
+    final strike = _matchDelimitedWrap(
+      slice,
+      open: '~~',
+      close: '~~',
+      attributes: const InlineAttributes(strikethrough: true),
+      bodyForbidden: '~',
+    );
+    if (strike != null) return strike;
+
+    final code = _matchDelimitedWrap(
+      slice,
+      open: '`',
+      close: '`',
+      attributes: const InlineAttributes(inlineCode: true),
+      bodyForbidden: '`',
+    );
+    if (code != null) return code;
+
+    // Italic *…* only when not closing ** (already handled) and not empty.
+    final starItalic = _matchStarItalic(slice);
+    if (starItalic != null) return starItalic;
+
+    final underItalic = _matchDelimitedWrap(
+      slice,
+      open: '_',
+      close: '_',
+      attributes: const InlineAttributes(italic: true),
+      bodyForbidden: '_',
+    );
+    if (underItalic != null) return underItalic;
+
+    return null;
+  }
+
+  _WrapAutoformatMatch? _matchDelimitedWrap(
+    String slice, {
+    required String open,
+    required String close,
+    required InlineAttributes attributes,
+    required String? bodyForbidden,
+  }) {
+    if (!slice.endsWith(close)) return null;
+    if (slice.length < open.length + close.length + 1) return null;
+    final bodyEnd = slice.length - close.length;
+    final beforeClose = slice.substring(0, bodyEnd);
+    final openIdx = beforeClose.lastIndexOf(open);
+    if (openIdx < 0) return null;
+    final bodyStart = openIdx + open.length;
+    if (bodyStart >= bodyEnd) return null;
+    final body = beforeClose.substring(bodyStart);
+    if (body.trim().isEmpty) return null;
+    if (bodyForbidden != null && body.contains(bodyForbidden)) return null;
+    // Avoid matching a single-char open that is the second char of a longer
+    // delimiter still forming (e.g. first `*` of incomplete `**`).
+    if (open.length == 1 && openIdx > 0 && slice[openIdx - 1] == open) {
+      return null;
+    }
+    return _WrapAutoformatMatch(
+      openStart: openIdx,
+      bodyStart: bodyStart,
+      bodyEnd: bodyEnd,
+      closeEnd: slice.length,
+      attributes: attributes,
+    );
+  }
+
+  /// Italic `*body*` — close is a single `*` not part of `**`.
+  _WrapAutoformatMatch? _matchStarItalic(String slice) {
+    if (!slice.endsWith('*') || slice.endsWith('**')) return null;
+    if (slice.length < 3) return null;
+    final bodyEnd = slice.length - 1;
+    // Find an opening `*` that is not part of `**` and leaves non-empty body.
+    for (var i = bodyEnd - 1; i >= 0; i--) {
+      if (slice[i] != '*') continue;
+      final prevIsStar = i > 0 && slice[i - 1] == '*';
+      final nextIsStar = i + 1 < slice.length && slice[i + 1] == '*';
+      if (prevIsStar || nextIsStar) continue;
+      final bodyStart = i + 1;
+      if (bodyStart >= bodyEnd) continue;
+      final body = slice.substring(bodyStart, bodyEnd);
+      if (body.trim().isEmpty) continue;
+      if (body.contains('*')) continue;
+      return _WrapAutoformatMatch(
+        openStart: i,
+        bodyStart: bodyStart,
+        bodyEnd: bodyEnd,
+        closeEnd: slice.length,
+        attributes: const InlineAttributes(italic: true),
+      );
+    }
+    return null;
+  }
+
+  /// Applies [mark] onto every text span in [body] (force on, no toggle).
+  TextDelta _forceInlineMark(TextDelta body, InlineAttributes mark) {
+    if (body.isEmpty) return body;
+    final result = <DeltaOp>[];
+    for (final op in body.ops) {
+      if (op is! TextOp) {
+        result.add(op);
+        continue;
+      }
+      final a = op.attributes;
+      result.add(
+        TextOp(
+          op.text,
+          attributes: InlineAttributes(
+            bold: mark.bold == true ? true : a.bold,
+            italic: mark.italic == true ? true : a.italic,
+            underline: mark.underline == true ? true : a.underline,
+            strikethrough: mark.strikethrough == true ? true : a.strikethrough,
+            inlineCode: mark.inlineCode == true ? true : a.inlineCode,
+            highlight: mark.highlight == true ? true : a.highlight,
+            link: a.link,
+            wikiLink: a.wikiLink,
+            embed: a.embed,
+            footnote: a.footnote,
+            color: a.color,
+            backgroundColor: a.backgroundColor,
+          ),
+        ),
+      );
+    }
+    return TextDelta(result);
+  }
+
+  /// Converts a paragraph that is only a thematic-break marker into a divider.
+  ///
+  /// Requires the caret at the end of the line (standard Enter-after-marker).
+  bool _tryConvertHorizontalRule(BlockNode node, int offset) {
+    if (node.type != BlockTypes.paragraph) return false;
+    final text = node.delta?.plainText ?? '';
+    if (offset != text.length) return false;
+    final trimmed = text.trim();
+    // GFM thematic break: three or more -, *, or _ (optional internal spaces).
+    if (!_isThematicBreakMarker(trimmed)) return false;
+
+    controller.runBatch(() {
+      controller.update(
+        node.id,
+        BlockNode(id: node.id, type: BlockTypes.divider),
+      );
+      final next = BlockNode(
+        type: BlockTypes.paragraph,
+        delta: TextDelta.empty(),
+      );
+      controller.insertAfter(node.id, next);
+      controller.collapseSelection(next.id, 0);
+    });
+    return true;
+  }
+
+  bool _isThematicBreakMarker(String text) {
+    if (text.isEmpty) return false;
+    // Match codec-style: (([-*_])\s*){3,} on the trimmed line.
+    return RegExp(r'^(([-*_])\s*){3,}$').hasMatch(text);
+  }
+
   ({String type, Map<String, dynamic> attributes})?
   _markdownShortcutReplacement(String marker) {
     return switch (marker) {
@@ -411,6 +889,192 @@ class EditorEditingOperations {
       '[x]' || '[X]' => (checked: true),
       _ => null,
     };
+  }
+
+  /// Turns the focused block (or multi-block selection) into [targetType].
+  ///
+  /// Content-preserving for text-like pairs (Spec 081). One undo batch.
+  /// Returns whether any block changed.
+  bool turnInto(String targetType) {
+    final ids = _targetBlockIds();
+    if (ids.isEmpty) return false;
+    var changed = false;
+    controller.runBatch(() {
+      for (final id in ids) {
+        final node = controller.document.findById(id);
+        if (node == null) continue;
+        if (node.children.isNotEmpty || !canTurnInto(node.type, targetType)) {
+          continue;
+        }
+        if (node.type == targetType) continue;
+        final mapped = mapTurnInto(node, targetType);
+        controller.update(id, mapped);
+        changed = true;
+      }
+    });
+    if (changed && ids.length == 1) {
+      final id = ids.single;
+      final length =
+          controller.document.findById(id)?.delta?.plainText.length ?? 0;
+      controller.collapseSelection(id, length.clamp(0, length));
+    }
+    return changed;
+  }
+
+  /// Deletes focused or selected blocks (Spec 081 slash `/delete`).
+  ///
+  /// Selects a sensible neighbor afterward. One undo batch for multi-delete.
+  bool deleteFocusedOrSelectedBlocks() {
+    final ids = _targetBlockIds();
+    if (ids.isEmpty) return false;
+    final all = controller.document.blocks;
+    if (all.isEmpty) return false;
+
+    // Prefer focusing the block before the first deleted root block.
+    final firstIndex = all.indexWhere((b) => b.id == ids.first);
+    final neighborId = () {
+      if (firstIndex > 0) return all[firstIndex - 1].id;
+      for (final b in all) {
+        if (!ids.contains(b.id)) return b.id;
+      }
+      return null;
+    }();
+
+    controller.runBatch(() {
+      // Delete high indices first so list positions stay valid.
+      final ordered = List<String>.of(ids);
+      ordered.sort((a, b) {
+        final ai = all.indexWhere((n) => n.id == a);
+        final bi = all.indexWhere((n) => n.id == b);
+        return bi.compareTo(ai);
+      });
+      for (final id in ordered) {
+        controller.delete(id);
+      }
+      // Ensure the document is never empty.
+      if (controller.document.blocks.isEmpty) {
+        final empty = BlockNode(
+          type: BlockTypes.paragraph,
+          delta: TextDelta.empty(),
+        );
+        controller.append(empty);
+        controller.collapseSelection(empty.id, 0);
+      } else if (neighborId != null &&
+          controller.document.findById(neighborId) != null) {
+        final n = controller.document.findById(neighborId)!;
+        controller.collapseSelection(
+          neighborId,
+          n.delta?.plainText.length ?? 0,
+        );
+      } else {
+        final first = controller.document.blocks.first;
+        controller.collapseSelection(first.id, 0);
+      }
+    });
+    return true;
+  }
+
+  /// Moves focused or selected blocks one slot up ([direction] < 0) or down.
+  ///
+  /// Selection rides along: it addresses blocks by id, so the caret stays in
+  /// the moved text at the same offset (VS Code's move-line behaviour).
+  bool moveFocusedOrSelectedBlocks({required int direction}) {
+    if (direction == 0) return false;
+    final ids = _targetBlockIds();
+    if (ids.isEmpty) return false;
+    final all = controller.document.blocks;
+    final indices =
+        ids
+            .map((id) => all.indexWhere((b) => b.id == id))
+            .where((index) => index >= 0)
+            .toList()
+          ..sort();
+    if (indices.isEmpty) return false;
+    // Already against the edge of the document.
+    if (direction < 0 && indices.first == 0) return false;
+    if (direction > 0 && indices.last == all.length - 1) return false;
+
+    final movingIds = [for (final index in indices) all[index].id];
+    controller.runBatch(() {
+      if (direction < 0) {
+        for (var i = 0; i < indices.length; i++) {
+          controller.move(movingIds[i], indices[i] - 1);
+        }
+      } else {
+        // Bottom-up so earlier moves do not shift the rest.
+        for (var i = indices.length - 1; i >= 0; i--) {
+          controller.move(movingIds[i], indices[i] + 1);
+        }
+      }
+    });
+    return true;
+  }
+
+  /// Inserts an empty paragraph after ([below]) or before the focused block
+  /// and puts the caret in it.
+  bool insertBlockAround({required bool below}) {
+    final ids = _targetBlockIds();
+    if (ids.isEmpty) return false;
+    final anchorId = below ? ids.last : ids.first;
+    final node = BlockNode(
+      type: BlockTypes.paragraph,
+      delta: TextDelta.empty(),
+    );
+    var inserted = false;
+    controller.runBatch(() {
+      inserted = controller.insertSibling(anchorId, node, before: !below);
+      if (inserted) controller.collapseSelection(node.id, 0);
+    });
+    return inserted;
+  }
+
+  /// Duplicates focused or selected blocks below the selection (Spec 081).
+  bool duplicateFocusedOrSelectedBlocks() {
+    final ids = _targetBlockIds();
+    if (ids.isEmpty) return false;
+    controller.runBatch(() {
+      // Duplicate in document order; each clone inserts after its source,
+      // so walk reverse to keep relative order of clones.
+      final all = controller.document.blocks;
+      final ordered = List<String>.of(ids)
+        ..sort((a, b) {
+          final ai = all.indexWhere((n) => n.id == a);
+          final bi = all.indexWhere((n) => n.id == b);
+          return ai.compareTo(bi);
+        });
+      String? lastCloneId;
+      for (final id in ordered) {
+        final before = controller.document.blocks;
+        final index = before.indexWhere((b) => b.id == id);
+        if (index < 0) continue;
+        controller.duplicate(id);
+        // Fresh clone is immediately after original (or after previous clone
+        // if we duplicated in order — original index shifts after inserts).
+        final after = controller.document.blocks;
+        // Find the block after the (possibly shifted) original.
+        final newIndex = after.indexWhere((b) => b.id == id);
+        if (newIndex >= 0 && newIndex + 1 < after.length) {
+          lastCloneId = after[newIndex + 1].id;
+        }
+      }
+      if (lastCloneId != null) {
+        final n = controller.document.findById(lastCloneId);
+        controller.collapseSelection(
+          lastCloneId,
+          n?.delta?.plainText.length ?? 0,
+        );
+      }
+    });
+    return true;
+  }
+
+  /// Block ids targeted by the current selection (expanded range or focus).
+  List<String> _targetBlockIds() {
+    final selected = controller.selectedBlockIds;
+    if (selected.isNotEmpty) return selected;
+    final sel = controller.selection;
+    if (sel is CollapsedSelection) return [sel.point.blockId];
+    return const [];
   }
 
   /// Applies bold to the selection or stores it as a pending attribute.
@@ -615,7 +1279,10 @@ class EditorEditingOperations {
     final blockId = sel.point.blockId;
     final offset = sel.point.offset;
     if (offset > 0) {
-      controller.collapseSelection(blockId, offset - 1);
+      controller.collapseSelection(
+        blockId,
+        _characterAt(_textOf(blockId), offset - 1).$1,
+      );
       return;
     }
     final blocks = controller.document.flatten();
@@ -640,7 +1307,10 @@ class EditorEditingOperations {
     final node = controller.document.findById(blockId);
     final length = node?.delta?.plainText.length ?? 0;
     if (offset < length) {
-      controller.collapseSelection(blockId, offset + 1);
+      controller.collapseSelection(
+        blockId,
+        _characterAt(_textOf(blockId), offset).$2,
+      );
       return;
     }
     final blocks = controller.document.flatten();
@@ -706,7 +1376,7 @@ class EditorEditingOperations {
           anchor: anchor,
           focus: SelectionPoint(
             blockId: focus.blockId,
-            offset: focus.offset - 1,
+            offset: _characterAt(_textOf(focus.blockId), focus.offset - 1).$1,
           ),
         ),
       );
@@ -742,7 +1412,7 @@ class EditorEditingOperations {
           anchor: anchor,
           focus: SelectionPoint(
             blockId: focus.blockId,
-            offset: focus.offset + 1,
+            offset: _characterAt(_textOf(focus.blockId), focus.offset).$2,
           ),
         ),
       );
@@ -957,7 +1627,7 @@ class EditorEditingOperations {
   void _applyOrPend(InlineAttributes attributes) {
     final sel = controller.selection;
     if (sel is ExpandedSelection) {
-      _applyInline(attributes);
+      controller.runBatch(() => _applyInline(attributes));
     } else if (sel is CollapsedSelection) {
       _pending = _mergeIntoAttributes(_pending, attributes);
     }
@@ -1075,7 +1745,10 @@ class EditorEditingOperations {
     return last is TextOp ? last.attributes : const InlineAttributes();
   }
 
-  void _deleteSelectedRange(ExpandedSelection sel) {
+  void _deleteSelectedRange(ExpandedSelection sel) =>
+      controller.runBatch(() => _deleteRange(sel));
+
+  void _deleteRange(ExpandedSelection sel) {
     final ids = controller.document.flatten().map((b) => b.id).toList();
     final resolved = sel.resolveOrder(ids);
     final startId = resolved.start.blockId;
@@ -1094,6 +1767,13 @@ class EditorEditingOperations {
     final startNode = controller.document.findById(startId);
     final endNode = controller.document.findById(endId);
     if (startNode == null || endNode == null) return;
+    if (controller.parentIdOf(startId) != controller.parentIdOf(endId) ||
+        !_joinable(startNode) ||
+        !_joinable(endNode)) {
+      // Whole-block actions are explicit. A partial text selection cannot
+      // merge a subtree into prose without losing structure.
+      return;
+    }
     final startDelta = startNode.delta ?? TextDelta.empty();
     final endDelta = endNode.delta ?? TextDelta.empty();
     final merged = startDelta
@@ -1210,7 +1890,9 @@ class EditorEditingOperations {
   }
 
   int _prevWordBoundary(String text, int offset) {
-    var i = offset - 1;
+    // Defensive: a caret arriving from a stale selection may sit past the end
+    // of the text, and indexing it raw throws.
+    var i = offset.clamp(0, text.length) - 1;
     while (i > 0 && _isWhitespace(text[i - 1])) {
       i--;
     }
@@ -1221,7 +1903,7 @@ class EditorEditingOperations {
   }
 
   int _nextWordBoundary(String text, int offset) {
-    var i = offset;
+    var i = offset.clamp(0, text.length);
     while (i < text.length && _isWhitespace(text[i])) {
       i++;
     }
@@ -1232,4 +1914,21 @@ class EditorEditingOperations {
   }
 
   bool _isWhitespace(String char) => char.trim().isEmpty;
+}
+
+/// Match for Spec 081 wrap autoformat ending at the caret.
+final class _WrapAutoformatMatch {
+  const _WrapAutoformatMatch({
+    required this.openStart,
+    required this.bodyStart,
+    required this.bodyEnd,
+    required this.closeEnd,
+    required this.attributes,
+  });
+
+  final int openStart;
+  final int bodyStart;
+  final int bodyEnd;
+  final int closeEnd;
+  final InlineAttributes attributes;
 }

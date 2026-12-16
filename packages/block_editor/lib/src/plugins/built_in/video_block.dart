@@ -56,7 +56,8 @@ class _VideoBlockWidget extends StatelessWidget {
   final BlockNode node;
   final void Function(BlockEvent) onEvent;
 
-  static const double _maxPreviewWidth = 720.0;
+  /// Keep video previews document-friendly (not full content column).
+  static const double _maxPreviewWidth = 560.0;
 
   String get _source => node.attributes['source'] as String? ?? 'network';
   String get _url => node.attributes['url'] as String? ?? '';

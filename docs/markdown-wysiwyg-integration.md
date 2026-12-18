@@ -9,6 +9,8 @@ This document captures the current state of the `block_editor` work intended for
 
 ## 2026-12-18 · VT-114 slash commands
 
+The destination popup shares the list’s preferred width of 312 logical pixels and shrinks with the pane. Choose **+ Alt text**, **+ Link text** or **+ Display name** to reveal and focus the optional field. Editing a card shows both fields immediately. The folder button sits inside the address field when the host provides a picker.
+
 The unrestricted menu collects a destination and an optional label before inserting Link, Image, File, Video or YouTube. Cancel preserves the query. Confirmation inserts the reference and a typing line in one transaction. A table listens to the existing focus request and activates its first body cell.
 
 Pass `BlockReferenceActions` to the editor for platform selection and opening. The picker returns an encoded Markdown target or null. Opening returns a success flag. Supply an `ImageBlockConfig` builder for local preview. File hosts can use the pencil to change the label or target after reopening. Hosts with a slash allowlist retain their existing attachment handling.

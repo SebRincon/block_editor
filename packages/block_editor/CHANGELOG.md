@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Unreleased — 2026-12-18
 
+- Keep the address popup the width of the slash menu. Browse inside the field and expand the optional text only when needed.
+
 - Ask for a destination before inserting a link, image, file, video or YouTube block. Keep the URL and label editable across Markdown reloads. Send the first keystrokes after `/table` to the first body cell.
 
 - Show common slash commands first in compact rows with optional Markdown hints. Keep insertions above conversions and keep the selected row visible as you filter, scroll or switch between keyboard and mouse. Position the menu beside the slash within the editor pane.

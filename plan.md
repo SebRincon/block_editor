@@ -1,5 +1,7 @@
 # VT-114 Markdown file typography
 
+- [x] Keep insert and edit popups compact, preserve their anchor in a narrow pane and check optional text with keyboard navigation.
+
 - [x] Collect destinations before confirming Link, Image, Video, File and YouTube. Preserve editable cards across Markdown reloads and focus the first body cell of a new table.
 
 - [x] Make the slash menu easier to scan, anchor it beside the typed slash and verify insertion, conversion and keyboard selection in a split editor.

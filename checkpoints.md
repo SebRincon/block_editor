@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Compact destination popup
+
+### Scope
+
+Keep Link, Image, File, Video and YouTube attached to the slash. Remove the repeating heading, move file selection inside the address field and keep optional labels available on demand.
+
+### Measured result
+
+The initial popup shrank from 348 × 191 to 312 × 86 logical pixels at the standard desktop scale. The list and address popup now share the same width. The expanded fields use the same text inset. Editing opens both fields.
+
+### Verification
+
+All 946 package tests and 251 desktop visual and interaction tests passed. The host checks alignment, the upper and lower placement, large text, keyboard label entry and both themes. Picker behavior used a substitute. The macOS file sheet and physical input remain untested.
+
 ## 2026-12-18 · Reference commands and table input
 
 ### Scope

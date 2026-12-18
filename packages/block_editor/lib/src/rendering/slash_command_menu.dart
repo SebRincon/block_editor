@@ -108,6 +108,9 @@ const _icons = {
 /// of that type immediately below (when the block has other content). The
 /// plugin's own [SlashCommandConfig.onSelected] callback is then called.
 class SlashCommandMenu extends StatefulWidget {
+  /// Keep the list and its follow-up editors anchored to the same edge.
+  static const double preferredWidth = 312;
+
   /// Creates a [SlashCommandMenu].
   const SlashCommandMenu({
     super.key,
@@ -172,7 +175,6 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
   String _filter = '';
   StreamSubscription<DocumentChange>? _docSub;
 
-  static const double _menuWidth = 312.0;
   static const double _maxMenuHeight = 412.0;
 
   @override
@@ -736,7 +738,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
   ) {
     const gap = 6.0;
     final pending = _pendingReference;
-    final width = math.min(pending == null ? _menuWidth : 348.0, bounds.width);
+    final width = math.min(SlashCommandMenu.preferredWidth, bounds.width);
     final left = anchor.left.clamp(
       bounds.left,
       math.max(bounds.left, bounds.right - width),

@@ -33,7 +33,7 @@ class _ReferenceCardState extends State<ReferenceCard> {
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: SizedBox(
-              width: 348,
+              width: SlashCommandMenu.preferredWidth,
               child: BlockEditorPopupSurface(
                 elevated: true,
                 child: ReferenceEditor(

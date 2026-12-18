@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
 import 'composition_scope.dart';
+import 'table_reorder.dart';
 
 /// Selection / IME chrome shared to block items without rebuilding the list.
 @immutable
@@ -1496,7 +1497,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       'headers': headers,
       'rows': rows,
       'tableRowHeights': _dimensionAttributeMap(
-        _moveDimensionMap(
+        movedTableDimensions(
           _tableDimensionMap(node.attributes['tableRowHeights']),
           from,
           to,
@@ -1532,7 +1533,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       'headers': headers,
       'rows': rows,
       'tableColumnWidths': _dimensionAttributeMap(
-        _moveDimensionMap(
+        movedTableDimensions(
           _tableDimensionMap(node.attributes['tableColumnWidths']),
           from,
           to,
@@ -1552,31 +1553,6 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     }
 
     widget.controller.updateAttributes(event.blockId, updatedAttributes);
-  }
-
-  /// Permutes a sparse dimension map when an index moves from [from] to [to].
-  Map<int, double> _moveDimensionMap(
-    Map<int, double> source,
-    int from,
-    int to,
-    int length,
-  ) {
-    if (from == to || length <= 0) return source;
-    final list = List<double?>.filled(length, null);
-    for (final entry in source.entries) {
-      if (entry.key >= 0 && entry.key < length) {
-        list[entry.key] = entry.value;
-      }
-    }
-    // Source was sized for pre-move length (== length after move for rows/cols).
-    final item = list.removeAt(from.clamp(0, list.length - 1));
-    list.insert(to.clamp(0, list.length), item);
-    final out = <int, double>{};
-    for (var i = 0; i < list.length; i++) {
-      final value = list[i];
-      if (value != null) out[i] = value;
-    }
-    return out;
   }
 
   void _updateCodeBlock(CodeBlockChangedEvent event) {
@@ -2791,7 +2767,7 @@ List<List<String>> _tableRows(BlockNode node, int columnCount) {
         .toList();
     if (rows.isNotEmpty) return rows;
   }
-  return [List.filled(columnCount, ''), List.filled(columnCount, '')];
+  return List.generate(2, (_) => List.filled(columnCount, '', growable: true));
 }
 
 List<String> _tableAlignments(BlockNode node) {

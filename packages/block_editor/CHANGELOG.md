@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Unreleased — 2026-12-18
 
+- Preview row and column moves while dragging. Use the measured cell sizes for dropping, preserve custom dimensions and fix the error that could prevent the document from receiving a move.
+
 - Keep file table headers and borders visible under hover. Highlight just the pointed cell, keep the focus ring on the editing cell and leave space for table controls. Editor tooltips use the host popover colors.
 
 - Match soft wrapping between the syntax overlay and editable text, including the caret inset. Increase file link contrast on dark backgrounds when the theme accent is too dim.

@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Live table reordering
+
+### Scope
+
+The old grip accumulated 28 px steps without showing a destination. During a native pointer cancellation, Flutter delivered a pan end and the editor tried to remove a value from a fixed-length dimensions list. This could leave an apparent reorder on screen without updating the document.
+
+### Measured result
+
+Five new tests failed on the original implementation. All five now pass. The moving band follows the pointer and adjacent cells change places at the measured midpoint of each neighbor. The editor keeps its original document until release. The saved dimensions and the visual order use the same index mapping.
+
+### Verification
+
+All 930 package tests and analysis passed. Two of the new tests use the real editor controller to move unequal rows or columns in reverse, verify sparse dimensions and alignment, then undo. Four host tests cover the serialized file before, during and after a move and after undo, in both themes. Pointer cancellation, Escape and returning to the start produce no move.
+
 ## 2026-12-18 · Table hover and tooltips
 
 ### Scope

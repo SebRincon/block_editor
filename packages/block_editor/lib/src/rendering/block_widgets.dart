@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart'
     show
+        DragStartBehavior,
         GestureBinding,
         PointerCancelEvent,
         PointerDownEvent,
@@ -12,6 +13,7 @@ import 'package:flutter/gestures.dart'
         PointerUpEvent,
         kPrimaryMouseButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderTable;
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:block_editor/block_editor.dart';
@@ -19,6 +21,9 @@ import 'embedded_document_editing.dart';
 import 'embedded_text_editing_shortcuts.dart';
 import 'editor_span_builder.dart';
 import 'source_syntax_highlighter.dart';
+import 'table_reorder.dart';
+
+part 'table_drag.dart';
 
 InputDecoration _embeddedTextFieldDecoration({
   EdgeInsetsGeometry contentPadding = EdgeInsets.zero,
@@ -3751,6 +3756,9 @@ class _TableWidgetState extends State<TableWidget> {
   static const double _maxRowHeight = 360;
 
   final GlobalKey _tableShellKey = GlobalKey();
+  final GlobalKey _tableKey = GlobalKey();
+  _TableDrag? _drag;
+
   final Map<int, GlobalKey> _headerCellKeys = {};
   final Map<int, GlobalKey> _rowCellKeys = {};
   final Map<String, GlobalKey<_TableCellContentState>> _cellStateKeys = {};
@@ -3770,6 +3778,13 @@ class _TableWidgetState extends State<TableWidget> {
   List<String>? _optimisticHeaders;
   List<List<String>>? _optimisticRows;
   List<String>? _optimisticAlignments;
+
+  @override
+  void dispose() {
+    _resetDrag();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -3780,11 +3795,12 @@ class _TableWidgetState extends State<TableWidget> {
   void didUpdateWidget(covariant TableWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncDimensionAttributes();
-    if (!_hasOptimisticTable) return;
+    if (!_hasOptimisticTable && _drag == null) return;
     final widgetChanged =
         !_sameStringList(widget.headers, oldWidget.headers) ||
         !_sameRows(widget.rows, oldWidget.rows) ||
         !_sameStringList(widget.alignments, oldWidget.alignments);
+    if (widgetChanged || widget.blockId != oldWidget.blockId) _resetDrag();
     if (widgetChanged || _optimisticTableMatchesWidget()) {
       _optimisticHeaders = null;
       _optimisticRows = null;
@@ -3822,6 +3838,7 @@ class _TableWidgetState extends State<TableWidget> {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final readOnly = BlockEditorScope.maybeOf(context)?.readOnly ?? false;
+    if (readOnly && _drag != null) _resetDrag();
     final sourceHeaders = _optimisticHeaders ?? widget.headers;
     final sourceRows = _optimisticRows ?? widget.rows;
     final sourceAlignments = _optimisticAlignments ?? widget.alignments;
@@ -3832,6 +3849,8 @@ class _TableWidgetState extends State<TableWidget> {
     final effectiveRows = sourceRows.isEmpty
         ? [List.filled(columnCount, ''), List.filled(columnCount, '')]
         : sourceRows.map((row) => _normalizeRow(row, columnCount)).toList();
+    final rowOrder = _order(Axis.vertical, effectiveRows.length);
+    final columnOrder = _order(Axis.horizontal, columnCount);
     final activeRowIndex = _activeRow(effectiveRows.length);
     final activeColumnIndex = _activeColumn(columnCount);
     final allowControls = !readOnly;
@@ -3839,11 +3858,12 @@ class _TableWidgetState extends State<TableWidget> {
     final hasTrackedCell =
         _activeRowIndex != null || _activeColumnIndex != null;
     final showControls =
-        allowControls && (_hoveringTable || hasFocusedField || hasTrackedCell);
+        allowControls &&
+        (_drag != null || _hoveringTable || hasFocusedField || hasTrackedCell);
     // Hover moves the toolbar anchors, not the insertion point. File tables
     // identify the editing cell by its ring and tint only the hovered cell.
     final showCrossBand = hasFocusedField && !markdownTheme.fileLayout;
-    if (showControls) {
+    if (showControls && _drag == null) {
       _scheduleControlAnchorUpdate(activeRowIndex, activeColumnIndex);
     }
 
@@ -3902,12 +3922,13 @@ class _TableWidgetState extends State<TableWidget> {
                           parent: RangeMaintainingScrollPhysics(),
                         ),
                         child: Table(
+                          key: _tableKey,
                           defaultColumnWidth: const IntrinsicColumnWidth(),
                           columnWidths: {
                             for (var column = 0; column < columnCount; column++)
-                              if (_columnWidths[column] != null)
+                              if (_columnWidths[columnOrder[column]] != null)
                                 column: FixedColumnWidth(
-                                  _columnWidths[column]!,
+                                  _columnWidths[columnOrder[column]]!,
                                 ),
                           },
                           border: TableBorder(
@@ -3924,6 +3945,7 @@ class _TableWidgetState extends State<TableWidget> {
                             _buildRow(
                               context,
                               cells: effectiveHeaders,
+                              columnOrder: columnOrder,
                               columnCount: columnCount,
                               rowIndex: -1,
                               header: true,
@@ -3934,14 +3956,11 @@ class _TableWidgetState extends State<TableWidget> {
                               alignments: sourceAlignments,
                               showCrossBand: showCrossBand,
                             ),
-                            for (
-                              var index = 0;
-                              index < effectiveRows.length;
-                              index++
-                            )
+                            for (final index in rowOrder)
                               _buildRow(
                                 context,
                                 cells: effectiveRows[index],
+                                columnOrder: columnOrder,
                                 columnCount: columnCount,
                                 rowIndex: index,
                                 readOnly: readOnly,
@@ -3992,6 +4011,7 @@ class _TableWidgetState extends State<TableWidget> {
     required int columnCount,
     required bool fromHover,
   }) {
+    if (_drag != null) return;
     final fallbackRow = rowCount <= 0 ? 0 : rowCount - 1;
     final nextRow = rowIndex < 0
         ? _activeRow(rowCount) ?? fallbackRow
@@ -4185,6 +4205,7 @@ class _TableWidgetState extends State<TableWidget> {
   }
 
   void _clearHoverControls() {
+    if (_drag != null) return;
     // Cancel any deferred hover activation so it cannot re-apply after leave.
     _hoverActivationEpoch++;
     // Cell states are keyed and can keep `_cellHover` if onExit was skipped
@@ -4217,6 +4238,140 @@ class _TableWidgetState extends State<TableWidget> {
         _activeRowRect = null;
       }
     });
+  }
+
+  List<int> _order(Axis axis, int length) {
+    final drag = _drag;
+    return List.generate(
+      length,
+      (slot) => drag?.axis == axis
+          ? movedTableIndex(slot, drag!.to, drag.from)
+          : slot,
+    );
+  }
+
+  _TableReorderCallbacks _reorderCallbacks(Axis axis, int from) => (
+    start: (details) => _startReorder(axis, from, details.globalPosition),
+    update: (details) {
+      final drag = _drag;
+      if (drag == null) return;
+      final to = drag.track(details.globalPosition);
+      if (drag.to != to) setState(() => drag.to = to);
+    },
+    end: (_) => _finishReorder(commit: true),
+    cancel: () => _finishReorder(commit: false),
+  );
+
+  void _startReorder(Axis axis, int from, Offset origin) {
+    final table = _tableKey.currentContext?.findRenderObject() as RenderTable?;
+    final shell =
+        _tableShellKey.currentContext?.findRenderObject() as RenderBox?;
+    if (_drag != null || table == null || shell == null) return;
+    // Freeze the original boundaries. Measuring the reordered layout on
+    // every move would make unequal columns swap back under a still pointer.
+    final offset = table.localToGlobal(Offset.zero, ancestor: shell);
+    final rows = List.generate(
+      table.rows,
+      (i) => table.getRowBox(i).shift(offset),
+    );
+    final columns = <Rect>[];
+    for (var i = 0; i < table.columns; i++) {
+      final box =
+          _headerCellKey(i).currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) return;
+      final left = box.localToGlobal(Offset.zero, ancestor: shell).dx;
+      columns.add(Rect.fromLTWH(left, 0, box.size.width, table.size.height));
+    }
+    final isRow = axis == Axis.vertical;
+    final bands = isRow ? rows.sublist(1) : columns;
+    if (from >= bands.length) return;
+    final parts = <Widget>[];
+    final theme = MarkdownDocumentThemeData.fromContext(context);
+    final padding = theme.scaleSurfaceInsets(_TableCellContent.padding);
+    for (var i = 0; i < (isRow ? columns.length : rows.length); i++) {
+      final row = isRow ? from + 1 : i;
+      final column = isRow ? i : from;
+      final cell = _cellStateKey(
+        header: row == 0,
+        rowIndex: row - 1,
+        columnIndex: column,
+      ).currentState;
+      if (cell == null) return;
+      final bounds = rows[row]
+          .intersect(columns[column])
+          .shift(-bands[from].topLeft);
+      parts.add(
+        Positioned.fromRect(
+          rect: bounds,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: row == 0 ? theme.tableHeaderBackground : null,
+              border: Border.all(color: theme.tableBorder, width: 0.4),
+            ),
+            child: Padding(
+              padding: padding,
+              child: RichText(
+                text: cell._controller.buildTextSpan(
+                  context: cell.context,
+                  style: cell.widget.baseStyle,
+                  withComposing: false,
+                ),
+                textAlign: cell.widget.textAlign,
+                textScaler: MediaQuery.textScalerOf(context),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    _hoverActivationEpoch++;
+    HardwareKeyboard.instance.addHandler(_escapeReorder);
+    setState(() {
+      _drag = _TableDrag(axis, from, origin, bands, Stack(children: parts));
+    });
+  }
+
+  bool _escapeReorder(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return false;
+    }
+    _finishReorder(commit: false);
+    return true;
+  }
+
+  void _resetDrag() {
+    if (_drag == null) return;
+    HardwareKeyboard.instance.removeHandler(_escapeReorder);
+    _drag!.distance.dispose();
+    _drag = null;
+  }
+
+  void _finishReorder({required bool commit}) {
+    final drag = _drag;
+    if (drag == null) return;
+    final from = drag.from;
+    final to = drag.to;
+    setState(_resetDrag);
+    if (commit && from != to) {
+      final isRow = drag.axis == Axis.vertical;
+      _emitTableAction(
+        isRow
+            ? TableRowMovedEvent(
+                blockId: widget.blockId,
+                fromIndex: from,
+                toIndex: to,
+              )
+            : TableColumnMovedEvent(
+                blockId: widget.blockId,
+                fromIndex: from,
+                toIndex: to,
+              ),
+        nextRowIndex: isRow ? to : _activeRowIndex,
+        nextColumnIndex: isRow ? _activeColumnIndex : to,
+      );
+    }
+    if (!_overControls && !_hoveringTable) _leaveTable();
   }
 
   void _resizeColumn(int column, double delta) {
@@ -4286,6 +4441,7 @@ class _TableWidgetState extends State<TableWidget> {
   TableRow _buildRow(
     BuildContext context, {
     required List<String> cells,
+    required List<int> columnOrder,
     required int columnCount,
     required int rowIndex,
     required bool readOnly,
@@ -4310,11 +4466,12 @@ class _TableWidgetState extends State<TableWidget> {
             _estimatedRowHeight(cells, baseStyle, markdownTheme),
           );
     return TableRow(
+      key: ValueKey(rowIndex),
       decoration: BoxDecoration(
         color: header ? markdownTheme.tableHeaderBackground : null,
       ),
       children: [
-        for (var column = 0; column < columnCount; column++)
+        for (final column in columnOrder)
           _TableCellContent(
             key: _cellStateKey(
               header: header,
@@ -4431,6 +4588,11 @@ class _TableWidgetState extends State<TableWidget> {
       flipRow =
           x < _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
     }
+    var dragBounds = (Offset.zero & size).inflate(18);
+    if (_drag != null && viewport is RenderBox && viewport.hasSize) {
+      final pane = -viewport.globalToLocal(global) & viewport.size;
+      dragBounds = dragBounds.intersect(pane);
+    }
     final flipColumn = global.dy < _columnControlGutter;
     final left = flipRow ? 0.0 : _rowHandleGutter;
     final top = flipColumn ? 0.0 : _columnControlGutter;
@@ -4453,8 +4615,13 @@ class _TableWidgetState extends State<TableWidget> {
               width: shellSize.width,
               height: shellSize.height,
               child: MouseRegion(
-                opaque: false,
-                hitTestBehavior: HitTestBehavior.translucent,
+                opaque: _drag != null,
+                cursor: _drag == null
+                    ? MouseCursor.defer
+                    : SystemMouseCursors.grabbing,
+                hitTestBehavior: _drag == null
+                    ? HitTestBehavior.translucent
+                    : HitTestBehavior.opaque,
                 onEnter: (_) => _overControls = true,
                 onExit: (_) {
                   _overControls = false;
@@ -4462,18 +4629,43 @@ class _TableWidgetState extends State<TableWidget> {
                 },
                 child: Stack(
                   clipBehavior: Clip.none,
-                  children: _buildControlOverlays(
-                    rowCount: rowCount,
-                    columnCount: columnCount,
-                    alignments: alignments,
-                    activeRowIndex: activeRowIndex,
-                    activeColumnIndex: activeColumnIndex,
-                    shellSize: shellSize,
-                    gridRect: gridRect,
-                    flipRow: flipRow,
-                    flipColumn: flipColumn,
-                    edgeRoom: edgeRoom,
-                  ),
+                  children: [
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        ignoring: _drag != null,
+                        child: Opacity(
+                          opacity: _drag == null ? 1 : 0,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: _buildControlOverlays(
+                              rowCount: rowCount,
+                              columnCount: columnCount,
+                              alignments: alignments,
+                              activeRowIndex: activeRowIndex,
+                              activeColumnIndex: activeColumnIndex,
+                              shellSize: shellSize,
+                              gridRect: gridRect,
+                              flipRow: flipRow,
+                              flipColumn: flipColumn,
+                              edgeRoom: edgeRoom,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_drag case final drag?)
+                      Positioned.fromRect(
+                        rect: gridRect,
+                        child: ClipRect(
+                          clipper: _TableDragClip(dragBounds),
+                          child: _TableDragFeedback(
+                            drag: drag,
+                            flipRow: flipRow,
+                            flipColumn: flipColumn,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -4610,22 +4802,8 @@ class _TableWidgetState extends State<TableWidget> {
                     nextColumnIndex: column + 1,
                   )
                 : null,
-            onReorderByDelta: columnCount > 1
-                ? (steps) {
-                    final to = (column + steps)
-                        .clamp(0, columnCount - 1)
-                        .toInt();
-                    if (to == column) return;
-                    _emitTableAction(
-                      TableColumnMovedEvent(
-                        blockId: widget.blockId,
-                        fromIndex: column,
-                        toIndex: to,
-                      ),
-                      nextRowIndex: activeRowIndex,
-                      nextColumnIndex: to,
-                    );
-                  }
+            reorder: columnCount > 1
+                ? _reorderCallbacks(Axis.horizontal, column)
                 : null,
           ),
         ),
@@ -4673,22 +4851,8 @@ class _TableWidgetState extends State<TableWidget> {
                     nextColumnIndex: column,
                   )
                 : null,
-            // Row strip stays compact (add/delete + drag grip). One-step
-            // arrows live on columns; rows use drag or multi-step pan on grip.
-            onReorderByDelta: rowCount > 1
-                ? (steps) {
-                    final to = (row + steps).clamp(0, rowCount - 1).toInt();
-                    if (to == row) return;
-                    _emitTableAction(
-                      TableRowMovedEvent(
-                        blockId: widget.blockId,
-                        fromIndex: row,
-                        toIndex: to,
-                      ),
-                      nextRowIndex: to,
-                      nextColumnIndex: column,
-                    );
-                  }
+            reorder: rowCount > 1
+                ? _reorderCallbacks(Axis.vertical, row)
                 : null,
           ),
         ),
@@ -4731,19 +4895,21 @@ class _TableWidgetState extends State<TableWidget> {
       case TableRowDeletedEvent():
         _shiftDimensionMapForDelete(_rowMinHeights, event.index);
       case TableRowMovedEvent():
-        final nextRows = _moveLocalDimensionMap(
+        final nextRows = movedTableDimensions(
           _rowMinHeights,
           event.fromIndex,
           event.toIndex,
+          (_optimisticRows ?? widget.rows).length,
         );
         _rowMinHeights
           ..clear()
           ..addAll(nextRows);
       case TableColumnMovedEvent():
-        final nextCols = _moveLocalDimensionMap(
+        final nextCols = movedTableDimensions(
           _columnWidths,
           event.fromIndex,
           event.toIndex,
+          (_optimisticHeaders ?? widget.headers).length,
         );
         _columnWidths
           ..clear()
@@ -4751,32 +4917,6 @@ class _TableWidgetState extends State<TableWidget> {
       default:
         break;
     }
-  }
-
-  Map<int, double> _moveLocalDimensionMap(
-    Map<int, double> source,
-    int from,
-    int to,
-  ) {
-    if (from == to || source.isEmpty) return source;
-    final maxIndex = source.keys.fold<int>(0, math.max);
-    final length = math.max(maxIndex + 1, math.max(from, to) + 1);
-    final list = List<double?>.filled(length, null);
-    for (final entry in source.entries) {
-      if (entry.key >= 0 && entry.key < length) {
-        list[entry.key] = entry.value;
-      }
-    }
-    final safeFrom = from.clamp(0, list.length - 1).toInt();
-    final item = list.removeAt(safeFrom);
-    final safeTo = to.clamp(0, list.length).toInt();
-    list.insert(safeTo, item);
-    final out = <int, double>{};
-    for (var i = 0; i < list.length; i++) {
-      final value = list[i];
-      if (value != null) out[i] = value;
-    }
-    return out;
   }
 
   ({List<String> headers, List<List<String>> rows, List<String> alignments})?
@@ -4905,7 +5045,10 @@ class _TableWidgetState extends State<TableWidget> {
   List<List<String>> _currentRows(int columnCount) {
     final rows = _optimisticRows ?? widget.rows;
     if (rows.isEmpty) {
-      return [List.filled(columnCount, ''), List.filled(columnCount, '')];
+      return List.generate(
+        2,
+        (_) => List.filled(columnCount, '', growable: true),
+      );
     }
     return rows
         .map((row) => List<String>.of(_normalizeRow(row, columnCount)))
@@ -4917,7 +5060,7 @@ class _TableWidgetState extends State<TableWidget> {
     _anchorUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _anchorUpdateScheduled = false;
-      if (!mounted) return;
+      if (!mounted || _drag != null) return;
       final shellBox =
           _tableShellKey.currentContext?.findRenderObject() as RenderBox?;
       if (shellBox == null || !shellBox.hasSize) return;
@@ -5048,6 +5191,8 @@ class _TableWidgetState extends State<TableWidget> {
 }
 
 class _TableCellContent extends StatefulWidget {
+  static const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 9);
+
   const _TableCellContent({
     super.key,
     required this.cellKey,
@@ -5479,7 +5624,7 @@ class _TableCellContentState extends State<_TableCellContent> {
     final cursorColor = _effectiveCursorColor(context, editorTheme);
     // Unified idle/edit padding so activating a cell does not jump layout.
     final cellPadding = markdownTheme.scaleSurfaceInsets(
-      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      _TableCellContent.padding,
     );
     final surfaceDecoration = _cellSurfaceDecoration(
       markdownTheme: markdownTheme,
@@ -5816,77 +5961,6 @@ class _TableResizeHandleTrack extends StatelessWidget {
   }
 }
 
-/// Drag handle that converts a primary-button drag into reorder steps.
-class _TableReorderGrip extends StatefulWidget {
-  const _TableReorderGrip({
-    required this.axis,
-    required this.color,
-    required this.tooltipAnchor,
-    this.onReorderByDelta,
-  });
-
-  final Alignment tooltipAnchor;
-  final Axis axis;
-  final Color color;
-  final ValueChanged<int>? onReorderByDelta;
-
-  @override
-  State<_TableReorderGrip> createState() => _TableReorderGripState();
-}
-
-class _TableReorderGripState extends State<_TableReorderGrip> {
-  double _dragAccumulated = 0;
-  static const double _stepPx = 28;
-
-  @override
-  Widget build(BuildContext context) {
-    final isRow = widget.axis == Axis.vertical;
-    return BlockEditorTooltip(
-      message: isRow ? 'Drag to reorder row' : 'Drag to reorder column',
-      anchorAlignment: widget.tooltipAnchor,
-      waitDuration: const Duration(milliseconds: 500),
-      preferBelow: false,
-      child: MouseRegion(
-        cursor: widget.onReorderByDelta == null
-            ? SystemMouseCursors.basic
-            : SystemMouseCursors.grab,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanStart: widget.onReorderByDelta == null
-              ? null
-              : (_) => _dragAccumulated = 0,
-          onPanUpdate: widget.onReorderByDelta == null
-              ? null
-              : (details) {
-                  _dragAccumulated += isRow
-                      ? details.delta.dy
-                      : details.delta.dx;
-                },
-          onPanEnd: widget.onReorderByDelta == null
-              ? null
-              : (_) {
-                  final steps = (_dragAccumulated / _stepPx).round();
-                  _dragAccumulated = 0;
-                  if (steps != 0) widget.onReorderByDelta!(steps);
-                },
-          onPanCancel: widget.onReorderByDelta == null
-              ? null
-              : () => _dragAccumulated = 0,
-          child: SizedBox(
-            height: isRow ? _TableInlineControls.gripExtent : null,
-            width: isRow ? null : _TableInlineControls.gripExtent,
-            child: Icon(
-              Icons.drag_indicator_rounded,
-              size: 14,
-              color: widget.color,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _TableInlineControls extends StatelessWidget {
   static const buttonSize = 22.0;
   static const padding = 2.0;
@@ -5905,7 +5979,7 @@ class _TableInlineControls extends StatelessWidget {
     this.onAlign,
     this.onMoveEarlier,
     this.onMoveLater,
-    this.onReorderByDelta,
+    this.reorder,
   });
 
   final Axis axis;
@@ -5923,8 +5997,7 @@ class _TableInlineControls extends StatelessWidget {
   /// Move row down / column right one step.
   final VoidCallback? onMoveLater;
 
-  /// Drag-reorder by signed step count (Spec 081).
-  final ValueChanged<int>? onReorderByDelta;
+  final _TableReorderCallbacks? reorder;
 
   @override
   Widget build(BuildContext context) {
@@ -5935,7 +6008,7 @@ class _TableInlineControls extends StatelessWidget {
       _TableReorderGrip(
         axis: axis,
         tooltipAnchor: tooltipAnchor,
-        onReorderByDelta: onReorderByDelta,
+        reorder: reorder,
         color: editorTheme.mutedForeground.withValues(alpha: 0.72),
       ),
       if (onMoveEarlier != null || onMoveLater != null) ...[

@@ -47,7 +47,7 @@ final class CodeBlockConfig {
   /// Whether the language selector dropdown is shown above the code.
   final bool showLanguageSelector;
 
-  /// The number of spaces inserted per tab key press.
+  /// Visual width of tab stops in file layouts. A literal tab stays one character.
   final int tabSize;
 
   /// Returns a copy of this config with the given fields replaced.

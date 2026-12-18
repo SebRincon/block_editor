@@ -1,0 +1,947 @@
+diff --git a/checkpoints.md b/checkpoints.md
+index 362c212..24cc157 100644
+--- a/checkpoints.md
++++ b/checkpoints.md
+@@ -1,3 +1,19 @@
++# VT-114 checkpoints
++
++## 2026-12-18 · File typography
++
++### Scope
++
++Start from 46548da, the merge of the previous editor work. Opt in through the file theme. Keep embedded defaults, the codec, document history and keyboard bindings intact.
++
++### Measured result
++
++At normal scale the previous Compact layout placed three second-column labels at 16.2, 32.4 and 24.3 px. The new 14 px Geist Mono sample puts each at 33.6 px, with the third column at 100.8 px. The editable caret rounded to 34 and 101 px. A click on the second row selected the expected UTF-16 offset. The host checked both densities at 446 and 624 px, at normal and 125% scaling.
++
++### Verification
++
++From packages/block_editor, `flutter test --no-pub -r expanded` passed 921 tests including the existing document golden, both modes of a narrow fence and split syntax spans. `flutter analyze --no-pub` reported no issues. The host visual review used real Geist assets. No font aliases are required by the new layout tests.
++
+ # VT-340 checkpoints
+ 
+ ## 2026-12-16 · Document integrity and authoring
+diff --git a/docs/markdown-wysiwyg-integration.md b/docs/markdown-wysiwyg-integration.md
+index 927d146..95732ca 100644
+--- a/docs/markdown-wysiwyg-integration.md
++++ b/docs/markdown-wysiwyg-integration.md
+@@ -7,6 +7,14 @@ This document captures the current state of the `block_editor` work intended for
+ - The user can toggle between block editing and raw Markdown editing in the host editor.
+ - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
+ 
++## 2026-12-18 · VT-114 file layout
++
++Wrap the editor in a `MarkdownDocumentTheme` built with `MarkdownDocumentThemeData.file(context, density: density)` to opt in. Both densities use 16 px prose with 24 px leading. Compact keeps the 720 px column and Wide allows 1,248 px. Embeds can keep `defaults` or their inherited theme.
++
++One leading gap separates adjacent blocks. Each list depth adds 26 px. Bullets, ordinals and tasks share a 26 px marker column. Quotes use upright text. Code fences fill the available width and reserve a separate row for the controls when the first line needs it.
++
++File fences use four-column tab stops unless a supplied `CodeBlockConfig` specifies its own `tabSize`. The renderer allocates extra advance on the tab character itself. UTF-16 positions, plain text, clipboard contents and the document model keep one tab. The calculation counts graphemes in a monospaced line. Fonts that display a grapheme across multiple cells can still offset a column. This setting affects display only and leaves key handling unchanged.
++
+ ## 2026-12-16 · VT-340 library contract
+ 
+ Use `BlockMarkdownCodec.encode` for file writes. Offsets and `sourceMarkdown` refer to the exact input, including CRLF and UTF-16 surrogate pairs. Nested spans are document-relative. A whitespace-only file has a single editable paragraph with a real source span. Use `document.copyWith(blocks: ...)` when rebinding IDs so file boundaries and the preferred line ending survive. On a semantic edit the source annotations still describe the last decode. Decode fresh output before using offsets against a new revision.
+diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
+index 37ae311..42535e8 100644
+--- a/packages/block_editor/CHANGELOG.md
++++ b/packages/block_editor/CHANGELOG.md
+@@ -7,6 +7,10 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+ 
+ ---
+ 
++## Unreleased — 2026-12-18
++
++- Add an opt-in file layout with 16 px prose, shared list alignment, clearer quotes and tables, and full-width fences. Literal tabs advance to visual stops in highlighted and editable code without changing source offsets.
++
+ ## Unreleased — 2026-12-16
+ 
+ - Keep original Markdown line endings, file boundaries and source offsets. Preserve literal text through saves and reuse verified source slices on subsequent edits.
+diff --git a/packages/block_editor/lib/src/plugins/built_in/code_block.dart b/packages/block_editor/lib/src/plugins/built_in/code_block.dart
+index 36ae839..7ab44d7 100644
+--- a/packages/block_editor/lib/src/plugins/built_in/code_block.dart
++++ b/packages/block_editor/lib/src/plugins/built_in/code_block.dart
+@@ -12,6 +12,7 @@ import '../../rendering/embedded_document_editing.dart';
+ 
+ import '../../rendering/embedded_text_editing_shortcuts.dart';
+ import '../../rendering/source_syntax_highlighter.dart';
++import 'code_tab_stops.dart';
+ 
+ /// Shared metrics for the dual-layer code fence (highlight overlay + field).
+ ///
+@@ -64,14 +65,24 @@ CodeFenceMetrics resolveCodeFenceMetrics({
+       const <String>['monospace'];
+   // Ladder first — host mono size is ignored so IDE source density (13) and
+   // body size (16) do not fight. Config may still force a size for demos.
+-  final fontSize = config?.fontSize ?? ladder.monoSize;
+-  final height = ladder.monoHeight;
+-  final baseStyle = (hostStyle ?? themeMono).copyWith(
++  final file = markdownTheme.fileLayout;
++  final mono = file
++      ? const TextStyle(
++          inherit: false,
++          textBaseline: TextBaseline.alphabetic,
++          fontWeight: FontWeight.w400,
++        )
++      : hostStyle ?? themeMono;
++  final baseStyle = mono.copyWith(
+     fontFamily: fontFamily,
+     fontFamilyFallback: fontFamilyFallback,
+-    fontSize: fontSize,
+-    color: hostStyle?.color ?? markdownTheme.codeBlockForeground,
+-    height: height,
++    fontSize:
++        config?.fontSize ??
++        (file ? markdownTheme.inlineCodeStyle.fontSize : ladder.monoSize),
++    color: file
++        ? markdownTheme.codeBlockForeground
++        : hostStyle?.color ?? markdownTheme.codeBlockForeground,
++    height: file ? markdownTheme.inlineCodeStyle.height : ladder.monoHeight,
+     letterSpacing: 0,
+   );
+   const textHeightBehavior = TextHeightBehavior(
+@@ -198,7 +209,7 @@ class _CodeBlockWidget extends StatefulWidget {
+ }
+ 
+ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+-  late final TextEditingController _controller;
++  late final FenceEditingController _controller;
+   late final FocusNode _focusNode;
+   late final _documentEditing = EmbeddedDocumentEditing(
+     _controller,
+@@ -246,7 +257,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+   @override
+   void initState() {
+     super.initState();
+-    _controller = TextEditingController(text: _codeForNode(widget.node));
++    _controller = FenceEditingController(text: _codeForNode(widget.node));
+     _focusNode = FocusNode(
+       onKeyEvent: (_, event) =>
+           _documentEditing.historyKey(event) ??
+@@ -304,7 +315,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+   void _handleFocusChanged() {
+     final focused = _focusNode.hasFocus;
+     if (_reportedFocus == focused) return;
+-    _reportedFocus = focused;
++    setState(() => _reportedFocus = focused);
+     _embeddedInputFocusChanged?.call(focused);
+   }
+ 
+@@ -401,7 +412,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+     // Spec 080: line numbers off by default for note-like density.
+     final showLineNumbers = config?.showLineNumbers ?? false;
+     final showLanguageSelector = config?.showLanguageSelector ?? true;
+-    final highlightedCode = buildHighlightedCodeSpan(
++    final tokens = buildHighlightedCodeSpan(
+       _code,
+       context: context,
+       blockId: widget.node.id,
+@@ -410,8 +421,18 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+       editorTheme: editorTheme,
+       markdownTheme: markdownTheme,
+     );
++    final file = markdownTheme.fileLayout;
++    final tabSize = config?.tabSize ?? 4;
++    final scaler = MediaQuery.textScalerOf(context);
++    final stops = file && _code.contains('\t')
++        ? (size: tabSize, advance: cellWidth(textStyle, scaler))
++        : null;
++    _controller.stops = stops;
++    TextSpan layoutTabs(TextSpan span) =>
++        stops == null ? span : withTabStops(span, stops.size, stops.advance);
++    final highlightedCode = layoutTabs(tokens);
+     final transparentTextStyle = metrics.transparentStyle;
+-    final horizontalPad = markdownTheme.scaleSurfaceDimension(28); // 14+14
++    final horizontalPad = file ? 30.0 : markdownTheme.scaleSurfaceDimension(28);
+     final lineNumberGap = showLineNumbers
+         ? markdownTheme.scaleSurfaceDimension(16)
+         : 0.0;
+@@ -419,14 +440,32 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+         ? measureLongestLineWidth('$_lineCount', metrics.lineNumberStyle) +
+               lineNumberGap
+         : 0.0;
++    double measure(TextSpan text) => TextPainter.computeWidth(
++      text: text,
++      textDirection: TextDirection.ltr,
++      textScaler: scaler,
++      maxLines: 1,
++    );
+     final languageChipWidth = showLanguageSelector
+-        ? measureLongestLineWidth(_language, metrics.labelStyle) +
++        ? measure(TextSpan(text: _language, style: metrics.labelStyle)) +
+               markdownTheme.scaleSurfaceDimension(20)
+         : 0.0;
+-    final codeWidth = measureLongestLineWidth(
+-      _code.isEmpty ? ' ' : _code,
+-      textStyle,
+-    );
++    // Full-width fences only need the first line to position hover controls.
++    // A very long line always gets its own header, without shaping it twice.
++    double firstLineWidth() {
++      final end = _code.indexOf('\n');
++      final length = end < 0 ? _code.length : end;
++      if (length > 256) return double.infinity;
++      return measure(
++        layoutTabs(
++          TextSpan(text: _code.substring(0, length), style: textStyle),
++        ),
++      );
++    }
++
++    final codeWidth = file
++        ? firstLineWidth()
++        : measureLongestLineWidth(_code.isEmpty ? ' ' : _code, textStyle);
+     // Caret + language chip should not force the card past content need.
+     final contentNeed =
+         codeWidth + lineNumberWidth + horizontalPad + 12 /* caret */;
+@@ -435,13 +474,23 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+       builder: (context, constraints) {
+         // During a split or window restore the available width may be
+         // smaller than even the language chip. The pane always wins.
+-        final width = math.min(
+-          constraints.maxWidth,
+-          math.max(
+-            contentNeed,
+-            math.max(160.0, languageChipWidth + horizontalPad),
+-          ),
+-        );
++        final width = file && constraints.hasBoundedWidth
++            ? constraints.maxWidth
++            : math.min(
++                constraints.maxWidth,
++                math.max(
++                  contentNeed,
++                  math.max(160.0, languageChipWidth + horizontalPad),
++                ),
++              );
++        // Short samples have room for hover controls beside their first
++        // line. Reserve a header before hover if text would sit under them.
++        final showChip =
++            showLanguageSelector &&
++            (!file || width >= horizontalPad + languageChipWidth + 40);
++        final reserveHeader =
++            !file ||
++            contentNeed + (showChip ? languageChipWidth : 0) + 36 > width;
+         final showChrome = _hovering || _focusNode.hasFocus || _copiedFlash;
+         return MouseRegion(
+           onEnter: (_) => setState(() => _hovering = true),
+@@ -460,7 +509,12 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+                 ),
+                 child: Padding(
+                   padding: markdownTheme.scaleSurfaceInsets(
+-                    const EdgeInsets.fromLTRB(14, 12, 14, 14),
++                    file
++                        ? const EdgeInsets.symmetric(
++                            horizontal: 15,
++                            vertical: 12,
++                          )
++                        : const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                   ),
+                   child: Stack(
+                     children: [
+@@ -469,9 +523,12 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+                         mainAxisSize: MainAxisSize.min,
+                         children: [
+                           // Reserve header row so copy/language never reflow text.
+-                          SizedBox(
+-                            height: markdownTheme.scaleSurfaceDimension(24),
+-                          ),
++                          if (reserveHeader)
++                            SizedBox(
++                              height: file
++                                  ? math.max(24, scaler.scale(12) + 10)
++                                  : markdownTheme.scaleSurfaceDimension(24),
++                            ),
+                           Row(
+                             crossAxisAlignment: CrossAxisAlignment.start,
+                             children: [
+@@ -534,15 +591,16 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+                                                       context,
+                                                     )?.cursorColor ??
+                                                     editorTheme.cursor,
+-                                                cursorHeight:
+-                                                    (textStyle.fontSize ??
+-                                                        DocumentTypographyLadder
+-                                                            .comfortable
+-                                                            .monoSize) *
+-                                                    (textStyle.height ??
+-                                                        DocumentTypographyLadder
+-                                                            .comfortable
+-                                                            .monoHeight),
++                                                cursorHeight: file
++                                                    ? null
++                                                    : (textStyle.fontSize ??
++                                                              DocumentTypographyLadder
++                                                                  .comfortable
++                                                                  .monoSize) *
++                                                          (textStyle.height ??
++                                                              DocumentTypographyLadder
++                                                                  .comfortable
++                                                                  .monoHeight),
+                                                 cursorWidth: 2,
+                                                 decoration:
+                                                     _embeddedCodeInputDecoration(),
+@@ -585,7 +643,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+                                   editorTheme: editorTheme,
+                                   markdownTheme: markdownTheme,
+                                 ),
+-                                if (showLanguageSelector) ...[
++                                if (showChip) ...[
+                                   SizedBox(
+                                     width: markdownTheme.scaleSurfaceDimension(
+                                       6,
+diff --git a/packages/block_editor/lib/src/plugins/built_in/code_block_config.dart b/packages/block_editor/lib/src/plugins/built_in/code_block_config.dart
+index b585ec7..5d01cf4 100644
+--- a/packages/block_editor/lib/src/plugins/built_in/code_block_config.dart
++++ b/packages/block_editor/lib/src/plugins/built_in/code_block_config.dart
+@@ -47,7 +47,7 @@ final class CodeBlockConfig {
+   /// Whether the language selector dropdown is shown above the code.
+   final bool showLanguageSelector;
+ 
+-  /// The number of spaces inserted per tab key press.
++  /// Visual width of tab stops in file layouts. A literal tab stays one character.
+   final int tabSize;
+ 
+   /// Returns a copy of this config with the given fields replaced.
+diff --git a/packages/block_editor/lib/src/plugins/built_in/code_tab_stops.dart b/packages/block_editor/lib/src/plugins/built_in/code_tab_stops.dart
+new file mode 100644
+index 0000000..c7d6c57
+--- /dev/null
++++ b/packages/block_editor/lib/src/plugins/built_in/code_tab_stops.dart
+@@ -0,0 +1,101 @@
++import 'package:flutter/material.dart';
++
++/// Keep one UTF-16 code unit per literal tab in both the editable paragraph
++/// and highlighted text. Expanding to spaces would break selection and copy.
++class FenceEditingController extends TextEditingController {
++  FenceEditingController({required super.text});
++
++  // Both text layers receive the same measured advance on each build.
++  ({int size, double advance})? stops;
++
++  @override
++  TextSpan buildTextSpan({
++    required BuildContext context,
++    TextStyle? style,
++    required bool withComposing,
++  }) {
++    final span = super.buildTextSpan(
++      context: context,
++      style: style,
++      withComposing: withComposing,
++    );
++    final tab = stops;
++    if (tab == null || !text.contains('\t')) return span;
++    return withTabStops(span, tab.size, tab.advance);
++  }
++}
++
++/// Use the actual glyph advance, including fractional pixels and text scaling.
++double cellWidth(TextStyle style, TextScaler scaler) {
++  final painter = TextPainter(
++    text: TextSpan(text: '0', style: style),
++    textScaler: scaler,
++    textDirection: TextDirection.ltr,
++  )..layout();
++  final advance = painter
++      .getOffsetForCaret(const TextPosition(offset: 1), Rect.zero)
++      .dx;
++  painter.dispose();
++  return advance;
++}
++
++TextSpan withTabStops(TextSpan root, int tabSize, double advance) {
++  if (tabSize < 2) return root;
++  // A syntax token or the start of an IME composing range may split a line.
++  // Only a newline resets the column.
++  var column = 0;
++  void advanceBy(String value) {
++    final newline = value.lastIndexOf('\n');
++    if (newline < 0) {
++      column += value.characters.length;
++    } else {
++      column = value.substring(newline + 1).characters.length;
++    }
++  }
++
++  TextSpan visit(TextSpan span) {
++    final text = span.text ?? '';
++    final split = text.contains('\t');
++    if (!split) {
++      advanceBy(text);
++      if (span.children == null) return span;
++    }
++    final children = <InlineSpan>[];
++    if (split) {
++      var start = 0;
++      for (final match in '\t'.allMatches(text)) {
++        final prefix = text.substring(start, match.start);
++        if (prefix.isNotEmpty) {
++          advanceBy(prefix);
++          children.add(TextSpan(text: prefix));
++        }
++        final cells = tabSize - column % tabSize;
++        children.add(
++          TextSpan(
++            text: '\t',
++            style: TextStyle(letterSpacing: (cells - 1) * advance),
++          ),
++        );
++        column += cells;
++        start = match.end;
++      }
++      if (start < text.length) {
++        final tail = text.substring(start);
++        advanceBy(tail);
++        children.add(TextSpan(text: tail));
++      }
++    }
++    for (final child in span.children ?? const <InlineSpan>[]) {
++      children.add(child is TextSpan ? visit(child) : child);
++    }
++    return TextSpan(
++      text: split ? null : span.text,
++      style: span.style,
++      children: children,
++      semanticsLabel: span.semanticsLabel,
++      recognizer: span.recognizer,
++    );
++  }
++
++  return visit(root);
++}
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_widget.dart b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+index 81b3f54..c7cb389 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_widget.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+@@ -2477,9 +2477,40 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+     final previousType = index > 0 ? blocks[index - 1].type : null;
+     final nextType = index < blocks.length - 1 ? blocks[index + 1].type : null;
+     final first = index == 0;
+-    final spacingScale = MarkdownDocumentThemeData.fromContext(
+-      context,
+-    ).blockSpacingScale;
++    final theme = MarkdownDocumentThemeData.fromContext(context);
++    final spacingScale = theme.blockSpacingScale;
++    if (theme.fileLayout) {
++      // Assign the gap once, to the following block. A nested list remains
++      // part of its parent group even when its marker changes.
++      if (first) return EdgeInsets.zero;
++      final double gap;
++      if (_isListType(type) && _isListType(previousType)) {
++        final sameDepth =
++            _listIndentLevel(blocks[index]) ==
++            _listIndentLevel(blocks[index - 1]);
++        gap = type != previousType && sameDepth ? 12 : 4;
++      } else if (type == BlockTypes.heading1 || type == BlockTypes.heading2) {
++        gap = 26;
++      } else if (type == BlockTypes.heading3 ||
++          type == BlockTypes.heading4 ||
++          type == BlockTypes.heading5 ||
++          type == BlockTypes.heading6) {
++        gap = 20;
++      } else {
++        gap = switch (previousType) {
++          BlockTypes.heading1 => 13,
++          BlockTypes.heading2 ||
++          BlockTypes.heading3 ||
++          BlockTypes.heading4 ||
++          BlockTypes.heading5 ||
++          BlockTypes.heading6 => 10,
++          BlockTypes.paragraph when type == BlockTypes.paragraph => 11,
++          BlockTypes.toggle when type == BlockTypes.toggle => 2,
++          _ => 12,
++        };
++      }
++      return EdgeInsets.only(top: gap * spacingScale);
++    }
+ 
+     if (_isListType(type)) {
+       return _scaleVerticalSpacing(
+diff --git a/packages/block_editor/lib/src/rendering/block_widgets.dart b/packages/block_editor/lib/src/rendering/block_widgets.dart
+index 802fc2b..6a67654 100644
+--- a/packages/block_editor/lib/src/rendering/block_widgets.dart
++++ b/packages/block_editor/lib/src/rendering/block_widgets.dart
+@@ -914,6 +914,62 @@ class BulletListWidget extends StatefulWidget {
+   State<BulletListWidget> createState() => _BulletListWidgetState();
+ }
+ 
++// Keep each marker on the first line even when the list text wraps.
++// A long ordinal scales down within the gutter instead of moving the text.
++Widget _listMarker(
++  BuildContext context,
++  MarkdownDocumentThemeData theme, {
++  required Widget child,
++  required double offset,
++  bool ordered = false,
++  bool task = false,
++}) {
++  final style = theme.paragraphStyle;
++  if (theme.fileLayout) {
++    final line =
++        MediaQuery.textScalerOf(context).scale(style.fontSize ?? 16) *
++        (style.height ?? 1.5);
++    return SizedBox(
++      width: theme.listMarkerWidth,
++      height: line,
++      child: Padding(
++        padding: const EdgeInsetsDirectional.only(end: 8),
++        child: Center(
++          child: FittedBox(fit: BoxFit.scaleDown, child: child),
++        ),
++      ),
++    );
++  }
++  if (task) {
++    return SizedBox(
++      width: theme.listMarkerWidth,
++      child: Align(
++        alignment: AlignmentDirectional.topCenter,
++        child: Padding(
++          padding: EdgeInsets.only(top: offset),
++          child: child,
++        ),
++      ),
++    );
++  }
++  return Padding(
++    padding: EdgeInsetsDirectional.only(end: ordered ? 4 : 0),
++    child: SizedBox(
++      width: theme.listMarkerWidth + (ordered ? 4 : 0),
++      height: _textLineHeight(style),
++      child: _offsetMarker(
++        offset,
++        Align(
++          alignment: ordered
++              ? AlignmentDirectional.centerEnd
++              : Alignment.center,
++          child: child,
++        ),
++      ),
++    ),
++  );
++}
++
+ class _BulletListWidgetState extends State<BulletListWidget> {
+   final _textKey = GlobalKey();
+ 
+@@ -929,19 +985,13 @@ class _BulletListWidgetState extends State<BulletListWidget> {
+       child: Row(
+         crossAxisAlignment: CrossAxisAlignment.start,
+         children: [
+-          SizedBox(
+-            width: markdownTheme.listMarkerWidth,
+-            child: _offsetMarker(
+-              markdownTheme.bulletListMarkerVerticalOffset,
+-              SizedBox(
+-                height: _textLineHeight(baseStyle),
+-                child: Center(
+-                  child: _BulletMarker(
+-                    indent: indent.toInt(),
+-                    style: markdownTheme.listMarkerStyle,
+-                  ),
+-                ),
+-              ),
++          _listMarker(
++            context,
++            markdownTheme,
++            offset: markdownTheme.bulletListMarkerVerticalOffset,
++            child: _BulletMarker(
++              indent: indent.toInt(),
++              style: markdownTheme.listMarkerStyle,
+             ),
+           ),
+           Expanded(
+@@ -1133,25 +1183,17 @@ class _NumberedListWidgetState extends State<NumberedListWidget> {
+       child: Row(
+         crossAxisAlignment: CrossAxisAlignment.start,
+         children: [
+-          SizedBox(
+-            width: markdownTheme.listMarkerWidth + 4,
+-            child: _offsetMarker(
+-              markdownTheme.numberedListMarkerVerticalOffset,
+-              SizedBox(
+-                width: markdownTheme.listMarkerWidth + 4,
+-                height: _textLineHeight(baseStyle),
+-                child: Align(
+-                  alignment: AlignmentDirectional.centerEnd,
+-                  child: Text(
+-                    '${widget.number}.',
+-                    textAlign: TextAlign.end,
+-                    style: markdownTheme.listMarkerStyle.copyWith(height: 1),
+-                  ),
+-                ),
+-              ),
++          _listMarker(
++            context,
++            markdownTheme,
++            ordered: true,
++            offset: markdownTheme.numberedListMarkerVerticalOffset,
++            child: Text(
++              '${widget.number}.',
++              textAlign: TextAlign.end,
++              style: markdownTheme.listMarkerStyle.copyWith(height: 1),
+             ),
+           ),
+-          const SizedBox(width: 4),
+           Expanded(
+             child: MouseRegion(
+               cursor: SystemMouseCursors.text,
+@@ -1242,26 +1284,21 @@ class _TodoWidgetState extends State<TodoWidget> {
+       child: Row(
+         crossAxisAlignment: CrossAxisAlignment.start,
+         children: [
+-          SizedBox(
+-            width: markdownTheme.listMarkerWidth,
+-            child: Align(
+-              alignment: AlignmentDirectional.topCenter,
+-              child: MouseRegion(
+-                cursor: SystemMouseCursors.click,
+-                child: GestureDetector(
+-                  onTap: () => widget.onEvent(
+-                    CheckboxToggledEvent(
+-                      blockId: widget.blockId,
+-                      checked: !widget.checked,
+-                    ),
+-                  ),
+-                  child: Padding(
+-                    padding: EdgeInsets.only(
+-                      top: markdownTheme.todoMarkerVerticalOffset,
+-                    ),
+-                    child: _Checkbox(checked: widget.checked),
++          _listMarker(
++            context,
++            markdownTheme,
++            task: true,
++            offset: markdownTheme.todoMarkerVerticalOffset,
++            child: MouseRegion(
++              cursor: SystemMouseCursors.click,
++              child: GestureDetector(
++                onTap: () => widget.onEvent(
++                  CheckboxToggledEvent(
++                    blockId: widget.blockId,
++                    checked: !widget.checked,
+                   ),
+                 ),
++                child: _Checkbox(checked: widget.checked),
+               ),
+             ),
+           ),
+@@ -1309,18 +1346,27 @@ class _Checkbox extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     final editorTheme = BlockEditorThemeData.fromContext(context);
++    final theme = MarkdownDocumentThemeData.fromContext(context);
++    final size = theme.fileLayout ? 16.0 : 18.0;
+     return Container(
+-      width: 18,
+-      height: 18,
++      width: size,
++      height: size,
+       decoration: BoxDecoration(
+-        border: Border.all(color: editorTheme.border, width: 1),
++        border: Border.all(
++          color: theme.fileLayout
++              ? (checked
++                    ? editorTheme.primary
++                    : theme.listMarkerStyle.color ??
++                          editorTheme.mutedForeground)
++              : editorTheme.border,
++        ),
+         borderRadius: BorderRadius.circular(editorTheme.radiusXs),
+         color: checked ? editorTheme.primary : null,
+       ),
+       child: checked
+           ? Icon(
+-              const IconData(0xe156, fontFamily: 'MaterialIcons'),
+-              size: 14,
++              Icons.check,
++              size: size - 4,
+               color: editorTheme.primaryForeground,
+             )
+           : null,
+@@ -1383,12 +1429,15 @@ class _QuoteWidgetState extends State<QuoteWidget> {
+           );
+         },
+         child: contentWidthBlockSurface(
+-          preferredWidth:
+-              measureLongestLineWidth(
+-                widget.delta.plainText.isEmpty ? ' ' : widget.delta.plainText,
+-                baseStyle,
+-              ) +
+-              20,
++          preferredWidth: markdownTheme.fileLayout
++              ? double.infinity
++              : measureLongestLineWidth(
++                      widget.delta.plainText.isEmpty
++                          ? ' '
++                          : widget.delta.plainText,
++                      baseStyle,
++                    ) +
++                    20,
+           minWidth: 80,
+           child: DecoratedBox(
+             decoration: BoxDecoration(
+@@ -1397,7 +1446,9 @@ class _QuoteWidgetState extends State<QuoteWidget> {
+               ),
+             ),
+             child: Padding(
+-              padding: const EdgeInsets.only(left: 12),
++              padding: EdgeInsets.only(
++                left: markdownTheme.fileLayout ? 14 : 12,
++              ),
+               child: RichTextRenderer(
+                 key: _textKey,
+                 delta: widget.delta,
+diff --git a/packages/block_editor/lib/src/theme/markdown_document_theme.dart b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
+index 71c6871..90a042d 100644
+--- a/packages/block_editor/lib/src/theme/markdown_document_theme.dart
++++ b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
+@@ -79,6 +79,7 @@ enum MarkdownDocumentContentAlignment {
+ /// still using a calmer, readable note layout instead of code-editor styling.
+ final class MarkdownDocumentThemeData {
+   const MarkdownDocumentThemeData({
++    this.fileLayout = false,
+     this.density = MarkdownDocumentDensity.comfortable,
+     this.contentAlignment = MarkdownDocumentContentAlignment.centered,
+     required this.maxContentWidth,
+@@ -132,6 +133,9 @@ final class MarkdownDocumentThemeData {
+     required this.neutralCallout,
+   });
+ 
++  /// File tabs use a shared marker column and one gap between adjacent blocks.
++  /// Embedded editors keep their existing layout unless they opt in.
++  final bool fileLayout;
+   final MarkdownDocumentDensity density;
+   final MarkdownDocumentContentAlignment contentAlignment;
+   final double maxContentWidth;
+@@ -385,8 +389,99 @@ final class MarkdownDocumentThemeData {
+     );
+   }
+ 
++  /// Reading and editing a standalone Markdown file. Compact limits the
++  /// measure without shrinking the body type or crowding adjacent paragraphs.
++  factory MarkdownDocumentThemeData.file(
++    material.BuildContext context, {
++    required MarkdownDocumentDensity density,
++  }) {
++    final base = MarkdownDocumentThemeData.defaults(context, density: density);
++    final editor = BlockEditorThemeData.fromContext(context);
++    final inherited = material.DefaultTextStyle.of(context).style;
++    final compact = density == MarkdownDocumentDensity.compact;
++    final foreground = editor.foreground;
++    material.Color tone(double alpha) => material.Color.alphaBlend(
++      foreground.withValues(alpha: alpha),
++      editor.background,
++    );
++
++    // Flutter's fontFamily getter already includes the package prefix. Start
++    // fresh so merging into another package-backed style cannot add it twice.
++    final body = material.TextStyle(
++      inherit: false,
++      textBaseline: material.TextBaseline.alphabetic,
++      fontFamily: inherited.fontFamily ?? editor.paragraphStyle.fontFamily,
++      fontFamilyFallback: inherited.fontFamilyFallback,
++      fontWeight: material.FontWeight.w400,
++      fontSize: 16,
++      height: 1.5,
++      letterSpacing: 0,
++      color: tone(0.90),
++    );
++    material.TextStyle heading(double size, double line, double tracking) =>
++        body.copyWith(
++          fontSize: size,
++          height: line / size,
++          letterSpacing: tracking,
++          fontWeight: material.FontWeight.w600,
++          color: foreground,
++        );
++    final mono = material.TextStyle(
++      inherit: false,
++      textBaseline: material.TextBaseline.alphabetic,
++      fontFamily: editor.monoStyle.fontFamily ?? 'monospace',
++      fontFamilyFallback: editor.monoStyle.fontFamilyFallback,
++      fontSize: compact ? 14 : 14.5,
++      fontWeight: material.FontWeight.w400,
++      height: 1.5,
++      letterSpacing: 0,
++      color: body.color,
++      backgroundColor: tone(0.075),
++    );
++    final cell = body.copyWith(fontSize: 15, height: 22 / 15);
++    return base.copyWith(
++      fileLayout: true,
++      pagePadding: compact
++          ? const material.EdgeInsets.symmetric(horizontal: 22, vertical: 12)
++          : base.pagePadding,
++      blockSpacingScale: compact ? 1 : 1.15,
++      surfacePaddingScale: 1,
++      paragraphStyle: body,
++      heading1Style: heading(28, 35, -0.55),
++      heading2Style: heading(20, 27, -0.2),
++      heading3Style: heading(18, 25, -0.1),
++      heading4Style: heading(17, 24, 0),
++      heading5Style: heading(16, 24, 0),
++      heading6Style: heading(15, 22, 0).copyWith(color: tone(0.75)),
++      listMarkerStyle: body.copyWith(
++        fontSize: 15,
++        height: 24 / 15,
++        color: tone(0.66),
++        fontWeight: material.FontWeight.w500,
++      ),
++      listIndentWidth: 26,
++      listMarkerWidth: 26,
++      bulletListMarkerVerticalOffset: 0,
++      numberedListMarkerVerticalOffset: 0,
++      todoMarkerVerticalOffset: 0,
++      quoteStyle: body.copyWith(color: tone(0.74)),
++      quoteBorder: tone(0.27),
++      tableBorder: tone(0.15),
++      tableHeaderBackground: tone(0.045),
++      tableCellStyle: cell,
++      tableHeaderStyle: cell.copyWith(fontWeight: material.FontWeight.w600),
++      inlineCodeStyle: mono,
++      inlineCodeBackground: mono.backgroundColor,
++      inlineCodeForeground: body.color,
++      codeBlockBackground: tone(0.038),
++      codeBlockBorder: tone(0.14),
++      codeBlockForeground: body.color,
++    );
++  }
++
+   /// Returns a copy with selected Markdown document tokens replaced.
+   MarkdownDocumentThemeData copyWith({
++    bool? fileLayout,
+     MarkdownDocumentDensity? density,
+     MarkdownDocumentContentAlignment? contentAlignment,
+     double? maxContentWidth,
+@@ -440,6 +535,7 @@ final class MarkdownDocumentThemeData {
+     MarkdownCalloutTone? neutralCallout,
+   }) {
+     return MarkdownDocumentThemeData(
++      fileLayout: fileLayout ?? this.fileLayout,
+       density: density ?? this.density,
+       contentAlignment: contentAlignment ?? this.contentAlignment,
+       maxContentWidth: maxContentWidth ?? this.maxContentWidth,
+diff --git a/packages/block_editor/test/plugins/code_tab_stops_test.dart b/packages/block_editor/test/plugins/code_tab_stops_test.dart
+new file mode 100644
+index 0000000..0383d48
+--- /dev/null
++++ b/packages/block_editor/test/plugins/code_tab_stops_test.dart
+@@ -0,0 +1,102 @@
++import 'package:block_editor/block_editor.dart';
++import 'package:block_editor/src/plugins/built_in/code_tab_stops.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++Iterable<TextSpan> _tabs(TextSpan span) sync* {
++  if (span.text == '\t') yield span;
++  for (final child in span.children?.whereType<TextSpan>() ?? <TextSpan>[]) {
++    yield* _tabs(child);
++  }
++}
++
++void main() {
++  test(
++    'syntax boundaries, consecutive stops and graphemes preserve offsets',
++    () {
++      const input = TextSpan(
++        text: 'a',
++        children: [
++          TextSpan(
++            text: 'b',
++            style: TextStyle(color: Colors.blue),
++          ),
++          TextSpan(text: '\t\tz\n1234\t'),
++          TextSpan(
++            text: 'abc\ne\u0301\t',
++            style: TextStyle(fontStyle: FontStyle.italic),
++          ),
++        ],
++      );
++      final output = withTabStops(input, 4, 8.25);
++      expect(output.toPlainText(), input.toPlainText());
++      expect(output.children!.first, same(input.children!.first));
++      expect(output.children!.last.style!.fontStyle, FontStyle.italic);
++      expect(_tabs(output).map((t) => t.style!.letterSpacing), [
++        8.25,
++        24.75,
++        24.75,
++        16.5,
++      ]);
++      expect(withTabStops(input, 1, 10), same(input));
++    },
++  );
++
++  for (final readOnly in [true, false]) {
++    testWidgets('file fence fits narrow pane, readOnly $readOnly', (t) async {
++      const code = 'a\tb\nc\td';
++      final controller = BlockController(
++        document: BlockDocument([
++          BlockNode(
++            type: BlockTypes.code,
++            delta: TextDelta.fromPlainText(code),
++            attributes: const {'language': 'long-language-id'},
++          ),
++        ]),
++      );
++      addTearDown(controller.dispose);
++      await t.pumpWidget(
++        MaterialApp(
++          home: Scaffold(
++            body: Builder(
++              builder: (context) {
++                expect(
++                  MarkdownDocumentThemeData.defaults(context).fileLayout,
++                  isFalse,
++                );
++                final theme = MarkdownDocumentThemeData.file(
++                  context,
++                  density: MarkdownDocumentDensity.compact,
++                );
++                return MarkdownDocumentTheme(
++                  data: theme.copyWith(),
++                  child: SizedBox(
++                    width: 112,
++                    child: BlockEditorWidget(
++                      controller: controller,
++                      padding: EdgeInsets.zero,
++                      readOnly: readOnly,
++                      codeConfig: const CodeBlockConfig(tabSize: 3),
++                    ),
++                  ),
++                );
++              },
++            ),
++          ),
++        ),
++      );
++      await t.pump();
++      expect(t.takeException(), isNull);
++      final editable = t.widget<EditableText>(find.byType(EditableText));
++      expect(editable.controller.text, code);
++      final rendered = editable.controller.buildTextSpan(
++        context: t.element(find.byType(EditableText)),
++        style: editable.style,
++        withComposing: false,
++      );
++      expect(rendered.toPlainText(), code);
++      expect(_tabs(rendered).map((t) => t.style!.letterSpacing), [14, 14]);
++      expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
++    });
++  }
++}
+diff --git a/plan.md b/plan.md
+index 4792fb1..88ef023 100644
+--- a/plan.md
++++ b/plan.md
+@@ -1,3 +1,10 @@
++# VT-114 Markdown file typography
++
++- [x] Separate standalone file layout from embedded document defaults.
++- [x] Align lists, space adjacent blocks and tune table, quote and fence surfaces.
++- [x] Share tab advances across syntax, editing and read-only selection.
++- [x] Check package tests, real-font host geometry and the [verification record](checkpoints.md).
++
+ # VT-340 Markdown editor
+ 
+ Tracking the block_editor work against b83df2a for the vten.ai editor. See

@@ -79,6 +79,7 @@ enum MarkdownDocumentContentAlignment {
 /// still using a calmer, readable note layout instead of code-editor styling.
 final class MarkdownDocumentThemeData {
   const MarkdownDocumentThemeData({
+    this.fileLayout = false,
     this.density = MarkdownDocumentDensity.comfortable,
     this.contentAlignment = MarkdownDocumentContentAlignment.centered,
     required this.maxContentWidth,
@@ -132,6 +133,9 @@ final class MarkdownDocumentThemeData {
     required this.neutralCallout,
   });
 
+  /// File tabs use a shared marker column and one gap between adjacent blocks.
+  /// Embedded editors keep their existing layout unless they opt in.
+  final bool fileLayout;
   final MarkdownDocumentDensity density;
   final MarkdownDocumentContentAlignment contentAlignment;
   final double maxContentWidth;
@@ -385,8 +389,114 @@ final class MarkdownDocumentThemeData {
     );
   }
 
+  /// Reading and editing a standalone Markdown file. Compact limits the
+  /// measure without shrinking the body type or crowding adjacent paragraphs.
+  factory MarkdownDocumentThemeData.file(
+    material.BuildContext context, {
+    required MarkdownDocumentDensity density,
+  }) {
+    final base = MarkdownDocumentThemeData.defaults(context, density: density);
+    final editor = BlockEditorThemeData.fromContext(context);
+    final inherited = material.DefaultTextStyle.of(context).style;
+    final compact = density == MarkdownDocumentDensity.compact;
+    final foreground = editor.foreground;
+    material.Color tone(double alpha) => material.Color.alphaBlend(
+      foreground.withValues(alpha: alpha),
+      editor.background,
+    );
+
+    // Flutter's fontFamily getter already includes the package prefix. Start
+    // fresh so merging into another package-backed style cannot add it twice.
+    final body = material.TextStyle(
+      inherit: false,
+      textBaseline: material.TextBaseline.alphabetic,
+      fontFamily: inherited.fontFamily ?? editor.paragraphStyle.fontFamily,
+      fontFamilyFallback: inherited.fontFamilyFallback,
+      fontWeight: material.FontWeight.w400,
+      fontSize: 16,
+      height: 1.5,
+      letterSpacing: 0,
+      color: tone(0.90),
+    );
+    material.TextStyle heading(double size, double line, double tracking) =>
+        body.copyWith(
+          fontSize: size,
+          height: line / size,
+          letterSpacing: tracking,
+          fontWeight: material.FontWeight.w600,
+          color: foreground,
+        );
+    final mono = material.TextStyle(
+      inherit: false,
+      textBaseline: material.TextBaseline.alphabetic,
+      fontFamily: editor.monoStyle.fontFamily ?? 'monospace',
+      fontFamilyFallback: editor.monoStyle.fontFamilyFallback,
+      fontSize: compact ? 14 : 14.5,
+      fontWeight: material.FontWeight.w400,
+      height: 1.5,
+      letterSpacing: 0,
+      color: body.color,
+      backgroundColor: tone(0.075),
+    );
+    // A theme's primary button fill can be too dark for inline text.
+    // Preserve its hue and move toward the document foreground only as needed.
+    final surfaceLuminance = editor.background.computeLuminance() + 0.05;
+    var link = base.linkColor;
+    for (var step = 1; step <= 8; step++) {
+      final ratio = (link.computeLuminance() + 0.05) / surfaceLuminance;
+      if (ratio >= 4.5 || ratio <= 1 / 4.5) break;
+      link = material.Color.lerp(base.linkColor, foreground, step / 8)!;
+    }
+    final cell = body.copyWith(fontSize: 15, height: 22 / 15);
+    return base.copyWith(
+      fileLayout: true,
+      pagePadding: compact
+          ? const material.EdgeInsets.symmetric(horizontal: 22, vertical: 12)
+          : base.pagePadding,
+      blockSpacingScale: compact ? 1 : 1.15,
+      surfacePaddingScale: 1,
+      paragraphStyle: body,
+      heading1Style: heading(28, 35, -0.55),
+      heading2Style: heading(20, 27, -0.2),
+      heading3Style: heading(18, 25, -0.1),
+      heading4Style: heading(17, 24, 0),
+      heading5Style: heading(16, 24, 0),
+      heading6Style: heading(15, 22, 0).copyWith(color: tone(0.75)),
+      listMarkerStyle: body.copyWith(
+        fontSize: 15,
+        height: 24 / 15,
+        color: tone(0.66),
+        fontWeight: material.FontWeight.w500,
+      ),
+      listIndentWidth: 26,
+      listMarkerWidth: 26,
+      bulletListMarkerVerticalOffset: 0,
+      numberedListMarkerVerticalOffset: 0,
+      todoMarkerVerticalOffset: 0,
+      quoteStyle: body.copyWith(color: tone(0.74)),
+      quoteBorder: tone(0.27),
+      linkColor: link,
+      tableBorder: tone(0.15),
+      // Paint over the grid and header in place. A wash pre-blended against
+      // the page erases the header tint and the table's outside rule.
+      tableHeaderBackground: foreground.withValues(alpha: 0.055),
+      tableHoverCellBackground: foreground.withValues(alpha: 0.065),
+      tableActiveCellBackground: link.withValues(alpha: 0.10),
+      tableFocusRing: link.withValues(alpha: 0.90),
+      tableCellStyle: cell,
+      tableHeaderStyle: cell.copyWith(fontWeight: material.FontWeight.w600),
+      inlineCodeStyle: mono,
+      inlineCodeBackground: mono.backgroundColor,
+      inlineCodeForeground: body.color,
+      codeBlockBackground: tone(0.038),
+      codeBlockBorder: tone(0.14),
+      codeBlockForeground: body.color,
+    );
+  }
+
   /// Returns a copy with selected Markdown document tokens replaced.
   MarkdownDocumentThemeData copyWith({
+    bool? fileLayout,
     MarkdownDocumentDensity? density,
     MarkdownDocumentContentAlignment? contentAlignment,
     double? maxContentWidth,
@@ -440,6 +550,7 @@ final class MarkdownDocumentThemeData {
     MarkdownCalloutTone? neutralCallout,
   }) {
     return MarkdownDocumentThemeData(
+      fileLayout: fileLayout ?? this.fileLayout,
       density: density ?? this.density,
       contentAlignment: contentAlignment ?? this.contentAlignment,
       maxContentWidth: maxContentWidth ?? this.maxContentWidth,

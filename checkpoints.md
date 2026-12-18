@@ -1,3 +1,61 @@
+# VT-114 checkpoints
+
+## 2026-12-18 · Live table reordering
+
+### Scope
+
+The old grip accumulated 28 px steps without showing a destination. During a native pointer cancellation, Flutter delivered a pan end and the editor tried to remove a value from a fixed-length dimensions list. This could leave an apparent reorder on screen without updating the document.
+
+### Measured result
+
+Five new tests failed on the original implementation. All five now pass. The moving band follows the pointer and adjacent cells change places at the measured midpoint of each neighbor. The editor keeps its original document until release. The saved dimensions and the visual order use the same index mapping.
+
+### Verification
+
+All 930 package tests and analysis passed. Two of the new tests use the real editor controller to move unequal rows or columns in reverse, verify sparse dimensions and alignment, then undo. Four host tests cover the serialized file before, during and after a move and after undo, in both themes. Pointer cancellation, Escape and returning to the start produce no move.
+
+## 2026-12-18 · Table hover and tooltips
+
+### Scope
+
+Review header and body hover, focus while moving between cells, row and column controls, and the action tooltip in both workbench themes.
+
+### Measured result
+
+The old hover was fully opaque. The new foreground overlay uses 6.5% opacity and keeps the header visible. A 32 px gap accommodates the 26 px column toolbar and 24 px append button. The host previously measured the add-column button 22 px inside the heading. It now clears the heading in both themes.
+
+### Verification
+
+923 package tests and package analysis passed. The host passes the dark and light pointer sequences, including focus retention in the package, delete tint, tooltip surface and pointer exit. The rest of the host matrix passed 353 CodeForge tests, 98 visual and layout checks and 219 IDE tests with one skip.
+
+## 2026-12-18 · Visual regression review
+
+### Scope
+
+Exercise wrapping at fractional font advances and check inline link contrast in the host themes. The initial sample had short lines and did not expose a wrap at the caret margin.
+
+### Measured result
+
+On Flutter 3.41.6 the syntax overlay could fit an extra glyph. Matching the editor's 2 px cursor plus 1 px gap reduced cases with selection drift from 31 of 84 to zero. The host dark link contrast changed from 3.88 to 4.96 against the page. Light stayed at 5.39.
+
+### Verification
+
+All 921 package tests passed with a six-glyph wrap boundary in the narrow fence test. Package analysis was clean. The host replay passed ten image comparisons and 84 wrap checks. The old selection and dark link images failed the comparison as expected.
+
+## 2026-12-18 · File typography
+
+### Scope
+
+Start from 46548da, the merge of the previous editor work. Opt in through the file theme. Keep embedded defaults, the codec, document history and keyboard bindings intact.
+
+### Measured result
+
+At normal scale the previous Compact layout placed three second-column labels at 16.2, 32.4 and 24.3 px. The new 14 px Geist Mono sample puts each at 33.6 px, with the third column at 100.8 px. The editable caret rounded to 34 and 101 px. A click on the second row selected the expected UTF-16 offset. The host checked both densities at 446 and 624 px, at normal and 125% scaling.
+
+### Verification
+
+From packages/block_editor, `flutter test --no-pub -r expanded` passed 921 tests including the existing document golden, both modes of a narrow fence and split syntax spans. `flutter analyze --no-pub` reported no issues. The host visual review used real Geist assets. No font aliases are required by the new layout tests.
+
 # VT-340 checkpoints
 
 ## 2026-12-16 · Document integrity and authoring

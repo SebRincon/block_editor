@@ -7,6 +7,22 @@ This document captures the current state of the `block_editor` work intended for
 - The user can toggle between block editing and raw Markdown editing in the host editor.
 - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
 
+## 2026-12-18 · VT-114 file layout
+
+Dragging a row or column grip previews the actual cell text and shifts neighbors at their measured midpoints. The header stays above body rows. A column carries its header, alignment and all its cells. The editor keeps the original document until release, when a changed destination produces one move event. Escape, pointer cancellation and returning to the original slot discard the preview. Custom widths and heights move with their cells in the editor. Markdown pipe syntax does not store these dimensions.
+
+File tables paint a translucent neutral hover over the existing row. The editing cell keeps its own tinted fill and outline when the pointer moves. Embedded themes retain their row and column bands. Editable files leave one 32 px gap next to a table so controls can appear without displacing the grid. Read-only tables skip the controls and hover treatment.
+
+Use `BlockEditorTooltip` for document and host toolbar controls. The shadcn surface uses popover, popover foreground and border tokens, 12 px text and 8 × 5 px padding. The row controls use the right edge if the document has less than 34 px on the left and space on the right for both sets of buttons. Row labels open away from the grid. The Material fallback uses the ambient tooltip theme.
+
+File fences reserve the same caret inset for the editable paragraph and its syntax overlay. Keep the wrap regression test when upgrading Flutter. The file theme checks ordinary inline link contrast against the document background and blends toward the foreground when needed.
+
+Wrap the editor in a `MarkdownDocumentTheme` built with `MarkdownDocumentThemeData.file(context, density: density)` to opt in. Both densities use 16 px prose with 24 px leading. Compact keeps the 720 px column and Wide allows 1,248 px. Embeds can keep `defaults` or their inherited theme.
+
+One leading gap separates adjacent blocks. Each list depth adds 26 px. Bullets, ordinals and tasks share a 26 px marker column. Quotes use upright text. Code fences fill the available width and reserve a separate row for the controls when the first line needs it.
+
+File fences use four-column tab stops unless a supplied `CodeBlockConfig` specifies its own `tabSize`. The renderer allocates extra advance on the tab character itself. UTF-16 positions, plain text, clipboard contents and the document model keep one tab. The calculation counts graphemes in a monospaced line. Fonts that display a grapheme across multiple cells can still offset a column. This setting affects display only and leaves key handling unchanged.
+
 ## 2026-12-16 · VT-340 library contract
 
 Use `BlockMarkdownCodec.encode` for file writes. Offsets and `sourceMarkdown` refer to the exact input, including CRLF and UTF-16 surrogate pairs. Nested spans are document-relative. A whitespace-only file has a single editable paragraph with a real source span. Use `document.copyWith(blocks: ...)` when rebinding IDs so file boundaries and the preferred line ending survive. On a semantic edit the source annotations still describe the last decode. Decode fresh output before using offsets against a new revision.

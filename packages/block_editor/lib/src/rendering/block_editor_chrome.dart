@@ -28,6 +28,7 @@ class BlockEditorTooltip extends StatelessWidget {
     required this.child,
     this.waitDuration = const Duration(milliseconds: 450),
     this.preferBelow = true,
+    this.anchorAlignment,
   });
 
   /// Tooltip text.
@@ -42,6 +43,9 @@ class BlockEditorTooltip extends StatelessWidget {
   /// Whether the tooltip prefers to sit below its anchor.
   final bool preferBelow;
 
+  /// Overrides the vertical preference for side-mounted shadcn controls.
+  final Alignment? anchorAlignment;
+
   @override
   Widget build(BuildContext context) {
     if (message.isEmpty) return child;
@@ -53,16 +57,56 @@ class BlockEditorTooltip extends StatelessWidget {
         child: child,
       );
     }
+    final anchor =
+        anchorAlignment ??
+        (preferBelow ? Alignment.bottomCenter : Alignment.topCenter);
     return shadcn.Tooltip(
       waitDuration: waitDuration,
-      // shadcn aligns the tooltip's [alignment] point to the anchor's
-      // [anchorAlignment] point: below = tooltip top ↔ anchor bottom.
-      alignment: preferBelow ? Alignment.topCenter : Alignment.bottomCenter,
-      anchorAlignment: preferBelow
-          ? Alignment.bottomCenter
-          : Alignment.topCenter,
-      tooltip: (context) => shadcn.TooltipContainer(child: Text(message)),
+      alignment: -anchor,
+      anchorAlignment: anchor,
+      tooltip: (_) => _BlockTooltipSurface(message: message),
       child: child,
+    );
+  }
+}
+
+/// Keep the document controls and the host toolbar on the same popover tokens.
+class _BlockTooltipSurface extends StatelessWidget {
+  const _BlockTooltipSurface({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = shadcn.Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: theme.colorScheme.popover,
+          border: Border.all(color: theme.colorScheme.border),
+          borderRadius: BorderRadius.circular(6),
+          boxShadow: [
+            BoxShadow(
+              color: material.Colors.black.withValues(alpha: 0.35),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          child: shadcn.Text(
+            message,
+            style: theme.typography.sans.copyWith(
+              fontSize: 12,
+              height: 1.18,
+              color: theme.colorScheme.popoverForeground,
+              fontWeight: FontWeight.normal,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

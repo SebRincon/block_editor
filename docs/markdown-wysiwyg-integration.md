@@ -9,6 +9,8 @@ This document captures the current state of the `block_editor` work intended for
 
 ## 2026-12-18 · VT-114 file layout
 
+File fences reserve the same caret inset for the editable paragraph and its syntax overlay. Keep the wrap regression test when upgrading Flutter. The file theme checks ordinary inline link contrast against the document background and blends toward the foreground when needed.
+
 Wrap the editor in a `MarkdownDocumentTheme` built with `MarkdownDocumentThemeData.file(context, density: density)` to opt in. Both densities use 16 px prose with 24 px leading. Compact keeps the 720 px column and Wide allows 1,248 px. Embeds can keep `defaults` or their inherited theme.
 
 One leading gap separates adjacent blocks. Each list depth adds 26 px. Bullets, ordinals and tasks share a 26 px marker column. Quotes use upright text. Code fences fill the available width and reserve a separate row for the controls when the first line needs it.

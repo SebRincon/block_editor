@@ -208,6 +208,11 @@ class _CodeBlockWidget extends StatefulWidget {
   State<_CodeBlockWidget> createState() => _CodeBlockWidgetState();
 }
 
+// RenderEditable reserves the cursor width and a one-pixel gap when
+// breaking lines. The separate syntax layer must wrap at the same column.
+const _fenceCursorWidth = 2.0;
+const _fenceCaretMargin = _fenceCursorWidth + 1.0;
+
 class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   late final FenceEditingController _controller;
   late final FocusNode _focusNode;
@@ -601,18 +606,27 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                                               DocumentTypographyLadder
                                                                   .comfortable
                                                                   .monoHeight),
-                                                cursorWidth: 2,
+                                                cursorWidth: _fenceCursorWidth,
                                                 decoration:
                                                     _embeddedCodeInputDecoration(),
                                                 onChanged: _handleChanged,
                                               ),
                                             ),
                                             IgnorePointer(
-                                              child: Text.rich(
-                                                highlightedCode,
-                                                textHeightBehavior:
-                                                    metrics.textHeightBehavior,
-                                                strutStyle: metrics.strutStyle,
+                                              child: Padding(
+                                                padding:
+                                                    EdgeInsetsDirectional.only(
+                                                      end: file
+                                                          ? _fenceCaretMargin
+                                                          : 0,
+                                                    ),
+                                                child: Text.rich(
+                                                  highlightedCode,
+                                                  textHeightBehavior: metrics
+                                                      .textHeightBehavior,
+                                                  strutStyle:
+                                                      metrics.strutStyle,
+                                                ),
                                               ),
                                             ),
                                           ],

@@ -1,5 +1,7 @@
 # VT-114 Markdown file typography
 
+- [x] Review wrapped selection and link contrast in the actual host color schemes.
+
 - [x] Separate standalone file layout from embedded document defaults.
 - [x] Align lists, space adjacent blocks and tune table, quote and fence surfaces.
 - [x] Share tab advances across syntax, editing and read-only selection.

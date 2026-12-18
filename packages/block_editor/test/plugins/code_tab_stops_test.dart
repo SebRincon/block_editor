@@ -1,6 +1,7 @@
 import 'package:block_editor/block_editor.dart';
 import 'package:block_editor/src/plugins/built_in/code_tab_stops.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Iterable<TextSpan> _tabs(TextSpan span) sync* {
@@ -44,7 +45,7 @@ void main() {
 
   for (final readOnly in [true, false]) {
     testWidgets('file fence fits narrow pane, readOnly $readOnly', (t) async {
-      const code = 'a\tb\nc\td';
+      const code = 'a\tb\nc\td\n1234567890';
       final controller = BlockController(
         document: BlockDocument([
           BlockNode(
@@ -71,7 +72,9 @@ void main() {
                 return MarkdownDocumentTheme(
                   data: theme.copyWith(),
                   child: SizedBox(
-                    width: 112,
+                    // Six 14 px test glyphs would fit in the padded
+                    // area, but the caret must also fit on the line.
+                    width: 116,
                     child: BlockEditorWidget(
                       controller: controller,
                       padding: EdgeInsets.zero,
@@ -96,6 +99,21 @@ void main() {
       );
       expect(rendered.toPlainText(), code);
       expect(_tabs(rendered).map((t) => t.style!.letterSpacing), [14, 14]);
+      if (!readOnly) {
+        final ink = t.allRenderObjects.whereType<RenderParagraph>().firstWhere(
+          (p) => p.hasSize && p.text.toPlainText() == code,
+        );
+        final field = t.allRenderObjects.whereType<RenderEditable>().single;
+        final index = code.indexOf('6');
+        final glyph = ink
+            .getBoxesForSelection(
+              TextSelection(baseOffset: index, extentOffset: index + 1),
+            )
+            .first;
+        final caret = field.getLocalRectForCaret(TextPosition(offset: index));
+        expect(glyph.left, closeTo(caret.left, 1));
+        expect(caret.center.dy, inInclusiveRange(glyph.top, glyph.bottom));
+      }
       expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
     });
   }

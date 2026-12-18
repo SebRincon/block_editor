@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Visual regression review
+
+### Scope
+
+Exercise wrapping at fractional font advances and check inline link contrast in the host themes. The initial sample had short lines and did not expose a wrap at the caret margin.
+
+### Measured result
+
+On Flutter 3.41.6 the syntax overlay could fit an extra glyph. Matching the editor's 2 px cursor plus 1 px gap reduced cases with selection drift from 31 of 84 to zero. The host dark link contrast changed from 3.88 to 4.96 against the page. Light stayed at 5.39.
+
+### Verification
+
+All 921 package tests passed with a six-glyph wrap boundary in the narrow fence test. Package analysis was clean. The host replay passed ten image comparisons and 84 wrap checks. The old selection and dark link images failed the comparison as expected.
+
 ## 2026-12-18 · File typography
 
 ### Scope

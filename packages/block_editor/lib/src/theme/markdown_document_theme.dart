@@ -438,6 +438,15 @@ final class MarkdownDocumentThemeData {
       color: body.color,
       backgroundColor: tone(0.075),
     );
+    // A theme's primary button fill can be too dark for inline text.
+    // Preserve its hue and move toward the document foreground only as needed.
+    final surfaceLuminance = editor.background.computeLuminance() + 0.05;
+    var link = base.linkColor;
+    for (var step = 1; step <= 8; step++) {
+      final ratio = (link.computeLuminance() + 0.05) / surfaceLuminance;
+      if (ratio >= 4.5 || ratio <= 1 / 4.5) break;
+      link = material.Color.lerp(base.linkColor, foreground, step / 8)!;
+    }
     final cell = body.copyWith(fontSize: 15, height: 22 / 15);
     return base.copyWith(
       fileLayout: true,
@@ -466,6 +475,7 @@ final class MarkdownDocumentThemeData {
       todoMarkerVerticalOffset: 0,
       quoteStyle: body.copyWith(color: tone(0.74)),
       quoteBorder: tone(0.27),
+      linkColor: link,
       tableBorder: tone(0.15),
       tableHeaderBackground: tone(0.045),
       tableCellStyle: cell,

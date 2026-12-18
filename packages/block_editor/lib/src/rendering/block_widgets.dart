@@ -914,6 +914,62 @@ class BulletListWidget extends StatefulWidget {
   State<BulletListWidget> createState() => _BulletListWidgetState();
 }
 
+// Keep each marker on the first line even when the list text wraps.
+// A long ordinal scales down within the gutter instead of moving the text.
+Widget _listMarker(
+  BuildContext context,
+  MarkdownDocumentThemeData theme, {
+  required Widget child,
+  required double offset,
+  bool ordered = false,
+  bool task = false,
+}) {
+  final style = theme.paragraphStyle;
+  if (theme.fileLayout) {
+    final line =
+        MediaQuery.textScalerOf(context).scale(style.fontSize ?? 16) *
+        (style.height ?? 1.5);
+    return SizedBox(
+      width: theme.listMarkerWidth,
+      height: line,
+      child: Padding(
+        padding: const EdgeInsetsDirectional.only(end: 8),
+        child: Center(
+          child: FittedBox(fit: BoxFit.scaleDown, child: child),
+        ),
+      ),
+    );
+  }
+  if (task) {
+    return SizedBox(
+      width: theme.listMarkerWidth,
+      child: Align(
+        alignment: AlignmentDirectional.topCenter,
+        child: Padding(
+          padding: EdgeInsets.only(top: offset),
+          child: child,
+        ),
+      ),
+    );
+  }
+  return Padding(
+    padding: EdgeInsetsDirectional.only(end: ordered ? 4 : 0),
+    child: SizedBox(
+      width: theme.listMarkerWidth + (ordered ? 4 : 0),
+      height: _textLineHeight(style),
+      child: _offsetMarker(
+        offset,
+        Align(
+          alignment: ordered
+              ? AlignmentDirectional.centerEnd
+              : Alignment.center,
+          child: child,
+        ),
+      ),
+    ),
+  );
+}
+
 class _BulletListWidgetState extends State<BulletListWidget> {
   final _textKey = GlobalKey();
 
@@ -929,19 +985,13 @@ class _BulletListWidgetState extends State<BulletListWidget> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: markdownTheme.listMarkerWidth,
-            child: _offsetMarker(
-              markdownTheme.bulletListMarkerVerticalOffset,
-              SizedBox(
-                height: _textLineHeight(baseStyle),
-                child: Center(
-                  child: _BulletMarker(
-                    indent: indent.toInt(),
-                    style: markdownTheme.listMarkerStyle,
-                  ),
-                ),
-              ),
+          _listMarker(
+            context,
+            markdownTheme,
+            offset: markdownTheme.bulletListMarkerVerticalOffset,
+            child: _BulletMarker(
+              indent: indent.toInt(),
+              style: markdownTheme.listMarkerStyle,
             ),
           ),
           Expanded(
@@ -1133,25 +1183,17 @@ class _NumberedListWidgetState extends State<NumberedListWidget> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: markdownTheme.listMarkerWidth + 4,
-            child: _offsetMarker(
-              markdownTheme.numberedListMarkerVerticalOffset,
-              SizedBox(
-                width: markdownTheme.listMarkerWidth + 4,
-                height: _textLineHeight(baseStyle),
-                child: Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Text(
-                    '${widget.number}.',
-                    textAlign: TextAlign.end,
-                    style: markdownTheme.listMarkerStyle.copyWith(height: 1),
-                  ),
-                ),
-              ),
+          _listMarker(
+            context,
+            markdownTheme,
+            ordered: true,
+            offset: markdownTheme.numberedListMarkerVerticalOffset,
+            child: Text(
+              '${widget.number}.',
+              textAlign: TextAlign.end,
+              style: markdownTheme.listMarkerStyle.copyWith(height: 1),
             ),
           ),
-          const SizedBox(width: 4),
           Expanded(
             child: MouseRegion(
               cursor: SystemMouseCursors.text,
@@ -1242,26 +1284,21 @@ class _TodoWidgetState extends State<TodoWidget> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: markdownTheme.listMarkerWidth,
-            child: Align(
-              alignment: AlignmentDirectional.topCenter,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => widget.onEvent(
-                    CheckboxToggledEvent(
-                      blockId: widget.blockId,
-                      checked: !widget.checked,
-                    ),
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      top: markdownTheme.todoMarkerVerticalOffset,
-                    ),
-                    child: _Checkbox(checked: widget.checked),
+          _listMarker(
+            context,
+            markdownTheme,
+            task: true,
+            offset: markdownTheme.todoMarkerVerticalOffset,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => widget.onEvent(
+                  CheckboxToggledEvent(
+                    blockId: widget.blockId,
+                    checked: !widget.checked,
                   ),
                 ),
+                child: _Checkbox(checked: widget.checked),
               ),
             ),
           ),
@@ -1309,18 +1346,27 @@ class _Checkbox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
+    final theme = MarkdownDocumentThemeData.fromContext(context);
+    final size = theme.fileLayout ? 16.0 : 18.0;
     return Container(
-      width: 18,
-      height: 18,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
-        border: Border.all(color: editorTheme.border, width: 1),
+        border: Border.all(
+          color: theme.fileLayout
+              ? (checked
+                    ? editorTheme.primary
+                    : theme.listMarkerStyle.color ??
+                          editorTheme.mutedForeground)
+              : editorTheme.border,
+        ),
         borderRadius: BorderRadius.circular(editorTheme.radiusXs),
         color: checked ? editorTheme.primary : null,
       ),
       child: checked
           ? Icon(
-              const IconData(0xe156, fontFamily: 'MaterialIcons'),
-              size: 14,
+              Icons.check,
+              size: size - 4,
               color: editorTheme.primaryForeground,
             )
           : null,
@@ -1383,12 +1429,15 @@ class _QuoteWidgetState extends State<QuoteWidget> {
           );
         },
         child: contentWidthBlockSurface(
-          preferredWidth:
-              measureLongestLineWidth(
-                widget.delta.plainText.isEmpty ? ' ' : widget.delta.plainText,
-                baseStyle,
-              ) +
-              20,
+          preferredWidth: markdownTheme.fileLayout
+              ? double.infinity
+              : measureLongestLineWidth(
+                      widget.delta.plainText.isEmpty
+                          ? ' '
+                          : widget.delta.plainText,
+                      baseStyle,
+                    ) +
+                    20,
           minWidth: 80,
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -1397,7 +1446,9 @@ class _QuoteWidgetState extends State<QuoteWidget> {
               ),
             ),
             child: Padding(
-              padding: const EdgeInsets.only(left: 12),
+              padding: EdgeInsets.only(
+                left: markdownTheme.fileLayout ? 14 : 12,
+              ),
               child: RichTextRenderer(
                 key: _textKey,
                 delta: widget.delta,

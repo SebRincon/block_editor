@@ -1,3 +1,19 @@
+# VT-114 checkpoints
+
+## 2026-12-18 · File typography
+
+### Scope
+
+Start from 46548da, the merge of the previous editor work. Opt in through the file theme. Keep embedded defaults, the codec, document history and keyboard bindings intact.
+
+### Measured result
+
+At normal scale the previous Compact layout placed three second-column labels at 16.2, 32.4 and 24.3 px. The new 14 px Geist Mono sample puts each at 33.6 px, with the third column at 100.8 px. The editable caret rounded to 34 and 101 px. A click on the second row selected the expected UTF-16 offset. The host checked both densities at 446 and 624 px, at normal and 125% scaling.
+
+### Verification
+
+From packages/block_editor, `flutter test --no-pub -r expanded` passed 921 tests including the existing document golden, both modes of a narrow fence and split syntax spans. `flutter analyze --no-pub` reported no issues. The host visual review used real Geist assets. No font aliases are required by the new layout tests.
+
 # VT-340 checkpoints
 
 ## 2026-12-16 · Document integrity and authoring

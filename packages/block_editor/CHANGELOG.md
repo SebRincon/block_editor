@@ -7,6 +7,10 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## Unreleased — 2026-12-18
+
+- Add an opt-in file layout with 16 px prose, shared list alignment, clearer quotes and tables, and full-width fences. Literal tabs advance to visual stops in highlighted and editable code without changing source offsets.
+
 ## Unreleased — 2026-12-16
 
 - Keep original Markdown line endings, file boundaries and source offsets. Preserve literal text through saves and reuse verified source slices on subsequent edits.

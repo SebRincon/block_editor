@@ -1,3 +1,10 @@
+# VT-114 Markdown file typography
+
+- [x] Separate standalone file layout from embedded document defaults.
+- [x] Align lists, space adjacent blocks and tune table, quote and fence surfaces.
+- [x] Share tab advances across syntax, editing and read-only selection.
+- [x] Check package tests, real-font host geometry and the [verification record](checkpoints.md).
+
 # VT-340 Markdown editor
 
 Tracking the block_editor work against b83df2a for the vten.ai editor. See

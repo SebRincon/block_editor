@@ -2477,9 +2477,40 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     final previousType = index > 0 ? blocks[index - 1].type : null;
     final nextType = index < blocks.length - 1 ? blocks[index + 1].type : null;
     final first = index == 0;
-    final spacingScale = MarkdownDocumentThemeData.fromContext(
-      context,
-    ).blockSpacingScale;
+    final theme = MarkdownDocumentThemeData.fromContext(context);
+    final spacingScale = theme.blockSpacingScale;
+    if (theme.fileLayout) {
+      // Assign the gap once, to the following block. A nested list remains
+      // part of its parent group even when its marker changes.
+      if (first) return EdgeInsets.zero;
+      final double gap;
+      if (_isListType(type) && _isListType(previousType)) {
+        final sameDepth =
+            _listIndentLevel(blocks[index]) ==
+            _listIndentLevel(blocks[index - 1]);
+        gap = type != previousType && sameDepth ? 12 : 4;
+      } else if (type == BlockTypes.heading1 || type == BlockTypes.heading2) {
+        gap = 26;
+      } else if (type == BlockTypes.heading3 ||
+          type == BlockTypes.heading4 ||
+          type == BlockTypes.heading5 ||
+          type == BlockTypes.heading6) {
+        gap = 20;
+      } else {
+        gap = switch (previousType) {
+          BlockTypes.heading1 => 13,
+          BlockTypes.heading2 ||
+          BlockTypes.heading3 ||
+          BlockTypes.heading4 ||
+          BlockTypes.heading5 ||
+          BlockTypes.heading6 => 10,
+          BlockTypes.paragraph when type == BlockTypes.paragraph => 11,
+          BlockTypes.toggle when type == BlockTypes.toggle => 2,
+          _ => 12,
+        };
+      }
+      return EdgeInsets.only(top: gap * spacingScale);
+    }
 
     if (_isListType(type)) {
       return _scaleVerticalSpacing(

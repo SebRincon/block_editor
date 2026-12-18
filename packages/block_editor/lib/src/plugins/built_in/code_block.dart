@@ -12,6 +12,7 @@ import '../../rendering/embedded_document_editing.dart';
 
 import '../../rendering/embedded_text_editing_shortcuts.dart';
 import '../../rendering/source_syntax_highlighter.dart';
+import 'code_tab_stops.dart';
 
 /// Shared metrics for the dual-layer code fence (highlight overlay + field).
 ///
@@ -64,14 +65,24 @@ CodeFenceMetrics resolveCodeFenceMetrics({
       const <String>['monospace'];
   // Ladder first — host mono size is ignored so IDE source density (13) and
   // body size (16) do not fight. Config may still force a size for demos.
-  final fontSize = config?.fontSize ?? ladder.monoSize;
-  final height = ladder.monoHeight;
-  final baseStyle = (hostStyle ?? themeMono).copyWith(
+  final file = markdownTheme.fileLayout;
+  final mono = file
+      ? const TextStyle(
+          inherit: false,
+          textBaseline: TextBaseline.alphabetic,
+          fontWeight: FontWeight.w400,
+        )
+      : hostStyle ?? themeMono;
+  final baseStyle = mono.copyWith(
     fontFamily: fontFamily,
     fontFamilyFallback: fontFamilyFallback,
-    fontSize: fontSize,
-    color: hostStyle?.color ?? markdownTheme.codeBlockForeground,
-    height: height,
+    fontSize:
+        config?.fontSize ??
+        (file ? markdownTheme.inlineCodeStyle.fontSize : ladder.monoSize),
+    color: file
+        ? markdownTheme.codeBlockForeground
+        : hostStyle?.color ?? markdownTheme.codeBlockForeground,
+    height: file ? markdownTheme.inlineCodeStyle.height : ladder.monoHeight,
     letterSpacing: 0,
   );
   const textHeightBehavior = TextHeightBehavior(
@@ -198,7 +209,7 @@ class _CodeBlockWidget extends StatefulWidget {
 }
 
 class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
-  late final TextEditingController _controller;
+  late final FenceEditingController _controller;
   late final FocusNode _focusNode;
   late final _documentEditing = EmbeddedDocumentEditing(
     _controller,
@@ -246,7 +257,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: _codeForNode(widget.node));
+    _controller = FenceEditingController(text: _codeForNode(widget.node));
     _focusNode = FocusNode(
       onKeyEvent: (_, event) =>
           _documentEditing.historyKey(event) ??
@@ -304,7 +315,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
   void _handleFocusChanged() {
     final focused = _focusNode.hasFocus;
     if (_reportedFocus == focused) return;
-    _reportedFocus = focused;
+    setState(() => _reportedFocus = focused);
     _embeddedInputFocusChanged?.call(focused);
   }
 
@@ -401,7 +412,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     // Spec 080: line numbers off by default for note-like density.
     final showLineNumbers = config?.showLineNumbers ?? false;
     final showLanguageSelector = config?.showLanguageSelector ?? true;
-    final highlightedCode = buildHighlightedCodeSpan(
+    final tokens = buildHighlightedCodeSpan(
       _code,
       context: context,
       blockId: widget.node.id,
@@ -410,8 +421,18 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       editorTheme: editorTheme,
       markdownTheme: markdownTheme,
     );
+    final file = markdownTheme.fileLayout;
+    final tabSize = config?.tabSize ?? 4;
+    final scaler = MediaQuery.textScalerOf(context);
+    final stops = file && _code.contains('\t')
+        ? (size: tabSize, advance: cellWidth(textStyle, scaler))
+        : null;
+    _controller.stops = stops;
+    TextSpan layoutTabs(TextSpan span) =>
+        stops == null ? span : withTabStops(span, stops.size, stops.advance);
+    final highlightedCode = layoutTabs(tokens);
     final transparentTextStyle = metrics.transparentStyle;
-    final horizontalPad = markdownTheme.scaleSurfaceDimension(28); // 14+14
+    final horizontalPad = file ? 30.0 : markdownTheme.scaleSurfaceDimension(28);
     final lineNumberGap = showLineNumbers
         ? markdownTheme.scaleSurfaceDimension(16)
         : 0.0;
@@ -419,14 +440,32 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
         ? measureLongestLineWidth('$_lineCount', metrics.lineNumberStyle) +
               lineNumberGap
         : 0.0;
+    double measure(TextSpan text) => TextPainter.computeWidth(
+      text: text,
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    );
     final languageChipWidth = showLanguageSelector
-        ? measureLongestLineWidth(_language, metrics.labelStyle) +
+        ? measure(TextSpan(text: _language, style: metrics.labelStyle)) +
               markdownTheme.scaleSurfaceDimension(20)
         : 0.0;
-    final codeWidth = measureLongestLineWidth(
-      _code.isEmpty ? ' ' : _code,
-      textStyle,
-    );
+    // Full-width fences only need the first line to position hover controls.
+    // A very long line always gets its own header, without shaping it twice.
+    double firstLineWidth() {
+      final end = _code.indexOf('\n');
+      final length = end < 0 ? _code.length : end;
+      if (length > 256) return double.infinity;
+      return measure(
+        layoutTabs(
+          TextSpan(text: _code.substring(0, length), style: textStyle),
+        ),
+      );
+    }
+
+    final codeWidth = file
+        ? firstLineWidth()
+        : measureLongestLineWidth(_code.isEmpty ? ' ' : _code, textStyle);
     // Caret + language chip should not force the card past content need.
     final contentNeed =
         codeWidth + lineNumberWidth + horizontalPad + 12 /* caret */;
@@ -435,13 +474,23 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
       builder: (context, constraints) {
         // During a split or window restore the available width may be
         // smaller than even the language chip. The pane always wins.
-        final width = math.min(
-          constraints.maxWidth,
-          math.max(
-            contentNeed,
-            math.max(160.0, languageChipWidth + horizontalPad),
-          ),
-        );
+        final width = file && constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : math.min(
+                constraints.maxWidth,
+                math.max(
+                  contentNeed,
+                  math.max(160.0, languageChipWidth + horizontalPad),
+                ),
+              );
+        // Short samples have room for hover controls beside their first
+        // line. Reserve a header before hover if text would sit under them.
+        final showChip =
+            showLanguageSelector &&
+            (!file || width >= horizontalPad + languageChipWidth + 40);
+        final reserveHeader =
+            !file ||
+            contentNeed + (showChip ? languageChipWidth : 0) + 36 > width;
         final showChrome = _hovering || _focusNode.hasFocus || _copiedFlash;
         return MouseRegion(
           onEnter: (_) => setState(() => _hovering = true),
@@ -460,7 +509,12 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                 ),
                 child: Padding(
                   padding: markdownTheme.scaleSurfaceInsets(
-                    const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                    file
+                        ? const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 12,
+                          )
+                        : const EdgeInsets.fromLTRB(14, 12, 14, 14),
                   ),
                   child: Stack(
                     children: [
@@ -469,9 +523,12 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           // Reserve header row so copy/language never reflow text.
-                          SizedBox(
-                            height: markdownTheme.scaleSurfaceDimension(24),
-                          ),
+                          if (reserveHeader)
+                            SizedBox(
+                              height: file
+                                  ? math.max(24, scaler.scale(12) + 10)
+                                  : markdownTheme.scaleSurfaceDimension(24),
+                            ),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -534,15 +591,16 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                                       context,
                                                     )?.cursorColor ??
                                                     editorTheme.cursor,
-                                                cursorHeight:
-                                                    (textStyle.fontSize ??
-                                                        DocumentTypographyLadder
-                                                            .comfortable
-                                                            .monoSize) *
-                                                    (textStyle.height ??
-                                                        DocumentTypographyLadder
-                                                            .comfortable
-                                                            .monoHeight),
+                                                cursorHeight: file
+                                                    ? null
+                                                    : (textStyle.fontSize ??
+                                                              DocumentTypographyLadder
+                                                                  .comfortable
+                                                                  .monoSize) *
+                                                          (textStyle.height ??
+                                                              DocumentTypographyLadder
+                                                                  .comfortable
+                                                                  .monoHeight),
                                                 cursorWidth: 2,
                                                 decoration:
                                                     _embeddedCodeInputDecoration(),
@@ -585,7 +643,7 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                                   editorTheme: editorTheme,
                                   markdownTheme: markdownTheme,
                                 ),
-                                if (showLanguageSelector) ...[
+                                if (showChip) ...[
                                   SizedBox(
                                     width: markdownTheme.scaleSurfaceDimension(
                                       6,

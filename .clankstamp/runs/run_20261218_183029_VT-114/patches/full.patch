@@ -1,10 +1,24 @@
 diff --git a/checkpoints.md b/checkpoints.md
-index 24cc157..105eb64 100644
+index 24cc157..ae56902 100644
 --- a/checkpoints.md
 +++ b/checkpoints.md
-@@ -1,5 +1,19 @@
+@@ -1,5 +1,33 @@
  # VT-114 checkpoints
  
++## 2026-12-18 · Table hover and tooltips
++
++### Scope
++
++Review header and body hover, focus while moving between cells, row and column controls, and the action tooltip in both workbench themes.
++
++### Measured result
++
++The old hover was fully opaque. The new foreground overlay uses 6.5% opacity and keeps the header visible. A 32 px gap accommodates the 26 px column toolbar and 24 px append button. The host previously measured the add-column button 22 px inside the heading. It now clears the heading in both themes.
++
++### Verification
++
++923 package tests and package analysis passed. The host passes the dark and light pointer sequences, including focus retention in the package, delete tint, tooltip surface and pointer exit. The rest of the host matrix passed 353 CodeForge tests, 98 visual and layout checks and 219 IDE tests with one skip.
++
 +## 2026-12-18 · Visual regression review
 +
 +### Scope
@@ -23,26 +37,32 @@ index 24cc157..105eb64 100644
  
  ### Scope
 diff --git a/docs/markdown-wysiwyg-integration.md b/docs/markdown-wysiwyg-integration.md
-index 95732ca..a673010 100644
+index 95732ca..da37beb 100644
 --- a/docs/markdown-wysiwyg-integration.md
 +++ b/docs/markdown-wysiwyg-integration.md
-@@ -9,6 +9,8 @@ This document captures the current state of the `block_editor` work intended for
+@@ -9,6 +9,12 @@ This document captures the current state of the `block_editor` work intended for
  
  ## 2026-12-18 · VT-114 file layout
  
++File tables paint a translucent neutral hover over the existing row. The editing cell keeps its own tinted fill and outline when the pointer moves. Embedded themes retain their row and column bands. Editable files leave one 32 px gap next to a table so controls can appear without displacing the grid. Read-only tables skip the controls and hover treatment.
++
++Use `BlockEditorTooltip` for document and host toolbar controls. The shadcn surface uses popover, popover foreground and border tokens, 12 px text and 8 × 5 px padding. The row controls use the right edge if the document has less than 34 px on the left and space on the right for both sets of buttons. Row labels open away from the grid. The Material fallback uses the ambient tooltip theme.
++
 +File fences reserve the same caret inset for the editable paragraph and its syntax overlay. Keep the wrap regression test when upgrading Flutter. The file theme checks ordinary inline link contrast against the document background and blends toward the foreground when needed.
 +
  Wrap the editor in a `MarkdownDocumentTheme` built with `MarkdownDocumentThemeData.file(context, density: density)` to opt in. Both densities use 16 px prose with 24 px leading. Compact keeps the 720 px column and Wide allows 1,248 px. Embeds can keep `defaults` or their inherited theme.
  
  One leading gap separates adjacent blocks. Each list depth adds 26 px. Bullets, ordinals and tasks share a 26 px marker column. Quotes use upright text. Code fences fill the available width and reserve a separate row for the controls when the first line needs it.
 diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
-index 42535e8..ff21577 100644
+index 42535e8..83f2539 100644
 --- a/packages/block_editor/CHANGELOG.md
 +++ b/packages/block_editor/CHANGELOG.md
-@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+@@ -9,6 +9,10 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
  
  ## Unreleased — 2026-12-18
  
++- Keep file table headers and borders visible under hover. Highlight just the pointed cell, keep the focus ring on the editing cell and leave space for table controls. Editor tooltips use the host popover colors.
++
 +- Match soft wrapping between the syntax overlay and editable text, including the caret inset. Increase file link contrast on dark backgrounds when the theme accent is too dim.
 +
  - Add an opt-in file layout with 16 px prose, shared list alignment, clearer quotes and tables, and full-width fences. Literal tabs advance to visual stops in highlighted and editable code without changing source offsets.
@@ -98,8 +118,447 @@ index 7ab44d7..666b470 100644
                                                ),
                                              ),
                                            ],
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_chrome.dart b/packages/block_editor/lib/src/rendering/block_editor_chrome.dart
+index f6e7eac..17945aa 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_chrome.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_chrome.dart
+@@ -28,6 +28,7 @@ class BlockEditorTooltip extends StatelessWidget {
+     required this.child,
+     this.waitDuration = const Duration(milliseconds: 450),
+     this.preferBelow = true,
++    this.anchorAlignment,
+   });
+ 
+   /// Tooltip text.
+@@ -42,6 +43,9 @@ class BlockEditorTooltip extends StatelessWidget {
+   /// Whether the tooltip prefers to sit below its anchor.
+   final bool preferBelow;
+ 
++  /// Overrides the vertical preference for side-mounted shadcn controls.
++  final Alignment? anchorAlignment;
++
+   @override
+   Widget build(BuildContext context) {
+     if (message.isEmpty) return child;
+@@ -53,20 +57,60 @@ class BlockEditorTooltip extends StatelessWidget {
+         child: child,
+       );
+     }
++    final anchor =
++        anchorAlignment ??
++        (preferBelow ? Alignment.bottomCenter : Alignment.topCenter);
+     return shadcn.Tooltip(
+       waitDuration: waitDuration,
+-      // shadcn aligns the tooltip's [alignment] point to the anchor's
+-      // [anchorAlignment] point: below = tooltip top ↔ anchor bottom.
+-      alignment: preferBelow ? Alignment.topCenter : Alignment.bottomCenter,
+-      anchorAlignment: preferBelow
+-          ? Alignment.bottomCenter
+-          : Alignment.topCenter,
+-      tooltip: (context) => shadcn.TooltipContainer(child: Text(message)),
++      alignment: -anchor,
++      anchorAlignment: anchor,
++      tooltip: (_) => _BlockTooltipSurface(message: message),
+       child: child,
+     );
+   }
+ }
+ 
++/// Keep the document controls and the host toolbar on the same popover tokens.
++class _BlockTooltipSurface extends StatelessWidget {
++  const _BlockTooltipSurface({required this.message});
++
++  final String message;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = shadcn.Theme.of(context);
++    return Padding(
++      padding: const EdgeInsets.all(6),
++      child: DecoratedBox(
++        decoration: BoxDecoration(
++          color: theme.colorScheme.popover,
++          border: Border.all(color: theme.colorScheme.border),
++          borderRadius: BorderRadius.circular(6),
++          boxShadow: [
++            BoxShadow(
++              color: material.Colors.black.withValues(alpha: 0.35),
++              blurRadius: 10,
++              offset: const Offset(0, 4),
++            ),
++          ],
++        ),
++        child: Padding(
++          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
++          child: shadcn.Text(
++            message,
++            style: theme.typography.sans.copyWith(
++              fontSize: 12,
++              height: 1.18,
++              color: theme.colorScheme.popoverForeground,
++              fontWeight: FontWeight.normal,
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
+ /// Floating surface for the editor's own popups (slash menu, block action
+ /// menu) — the same `ModalContainer` shadcn's [shadcn.MenuPopup] paints, so
+ /// they pick up host surface blur/opacity instead of reading as flat
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_widget.dart b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+index c7cb389..01a1e95 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_widget.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+@@ -2482,6 +2482,18 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+     if (theme.fileLayout) {
+       // Assign the gap once, to the following block. A nested list remains
+       // part of its parent group even when its marker changes.
++      if (!widget.readOnly &&
++          (type == BlockTypes.table || previousType == BlockTypes.table)) {
++        // The overlay must fit between blocks even before the pointer enters.
++        // Reuse page insets at the document boundaries.
++        const gutter = TableWidget.controlGutter;
++        return EdgeInsets.only(
++          top: first ? math.max(0, gutter - theme.pagePadding.top) : gutter,
++          bottom: type == BlockTypes.table && nextType == null
++              ? math.max(0, gutter - theme.pagePadding.bottom)
++              : 0,
++        );
++      }
+       if (first) return EdgeInsets.zero;
+       final double gap;
+       if (_isListType(type) && _isListType(previousType)) {
+diff --git a/packages/block_editor/lib/src/rendering/block_widgets.dart b/packages/block_editor/lib/src/rendering/block_widgets.dart
+index 6a67654..a204505 100644
+--- a/packages/block_editor/lib/src/rendering/block_widgets.dart
++++ b/packages/block_editor/lib/src/rendering/block_widgets.dart
+@@ -3689,6 +3689,10 @@ final class _ResolvedTableCellNavigation {
+ 
+ /// A GitHub-style Markdown table block.
+ class TableWidget extends StatefulWidget {
++  /// Space between a file table and adjacent content for the floating
++  /// column toolbar (26 px plus clearance) and the append-row button.
++  static const double controlGutter = 32;
++
+   /// Creates a [TableWidget] for the block identified by [blockId].
+   const TableWidget({
+     super.key,
+@@ -3728,17 +3732,17 @@ class _TableWidgetState extends State<TableWidget> {
+   final _controlPortal = OverlayPortalController();
+   final _gridLink = LayerLink();
+   bool _overControls = false;
+-  static const double _columnControlGutter = 34;
++  static const double _columnControlGutter = TableWidget.controlGutter;
+   static const double _rowHandleGutter = 34;
+-  static const double _edgeAddGutter = 36;
++  static const double _edgeAddGutter = TableWidget.controlGutter;
+   // Wide enough for grip + move arrows + align + add/delete (Spec 081).
+   static const double _columnControlWidth = 188;
+ 
+   /// Vertical row handle is narrow (stacked icons); keep within left gutter.
+   static const double _rowControlWidth = 28;
+-  static const double _controlHeight = 28;
++  static const double _controlHeight = _TableInlineControls.columnHeight;
+   static const double _edgeAddSize = 24;
+-  static const double _controlGap = 6;
++  static const double _controlGap = (_columnControlGutter - _controlHeight) / 2;
+   static const double _defaultColumnWidth = 180;
+   static const double _minColumnWidth = 96;
+   static const double _maxColumnWidth = 560;
+@@ -3836,9 +3840,9 @@ class _TableWidgetState extends State<TableWidget> {
+         _activeRowIndex != null || _activeColumnIndex != null;
+     final showControls =
+         allowControls && (_hoveringTable || hasFocusedField || hasTrackedCell);
+-    // Row/column band wash only while a field is focused — hover alone should
+-    // only tint the single cell under the pointer (via per-cell hover state).
+-    final showCrossBand = hasFocusedField;
++    // Hover moves the toolbar anchors, not the insertion point. File tables
++    // identify the editing cell by its ring and tint only the hovered cell.
++    final showCrossBand = hasFocusedField && !markdownTheme.fileLayout;
+     if (showControls) {
+       _scheduleControlAnchorUpdate(activeRowIndex, activeColumnIndex);
+     }
+@@ -4414,9 +4418,19 @@ class _TableWidgetState extends State<TableWidget> {
+     final global = grid.localToGlobal(Offset.zero);
+     final size = grid.size;
+     final edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
+-    // At the window's left or top edge a handle would be unreachable. Flip
+-    // it to the opposite edge without changing the grid's origin or size.
+-    final flipRow = global.dx < _rowHandleGutter;
++    // A split pane can start well inside the window. Prefer the free side
++    // of the document viewport so the row grip does not cover its divider.
++    final viewport = Scrollable.maybeOf(
++      context,
++      axis: Axis.vertical,
++    )?.context.findRenderObject();
++    var flipRow = global.dx < _rowHandleGutter;
++    if (!flipRow && viewport is RenderBox && viewport.hasSize) {
++      final x = viewport.globalToLocal(global).dx;
++      final room = viewport.size.width - x - size.width;
++      flipRow =
++          x < _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
++    }
+     final flipColumn = global.dy < _columnControlGutter;
+     final left = flipRow ? 0.0 : _rowHandleGutter;
+     final top = flipColumn ? 0.0 : _columnControlGutter;
+@@ -4626,9 +4640,12 @@ class _TableWidgetState extends State<TableWidget> {
+       final rect = (_activeRowRect ?? _activeColumnRect)?.shift(
+         gridRect.topLeft,
+       );
+-      final top = rect != null
+-          ? (rect.center.dy - _controlHeight / 2).clamp(0.0, maxTop)
+-          : (shellSize.height / 2 - _controlHeight / 2).clamp(0.0, maxTop);
++      // The row strip stacks a grip and two buttons vertically.
++      // Center its full height, including at the last row of a short table.
++      const stripHeight = _TableInlineControls.rowHeight;
++      final top = ((rect ?? gridRect).center.dy - stripHeight / 2)
++          .clamp(tableTop, math.max(tableTop, tableBottom - stripHeight))
++          .toDouble();
+       // Notion: row grip + actions sit on the LEFT of the grid.
+       final left = flipRow
+           ? math.min(tableRight + 2, tableRight + edgeRoom - _rowControlWidth)
+@@ -4639,6 +4656,9 @@ class _TableWidgetState extends State<TableWidget> {
+           top: top,
+           child: _TableInlineControls(
+             axis: Axis.vertical,
++            tooltipAnchor: flipRow
++                ? Alignment.centerRight
++                : Alignment.centerLeft,
+             addTooltip: 'Add row below',
+             deleteTooltip: 'Delete row ${row + 1}',
+             onAdd: () => _emitTableAction(
+@@ -5553,11 +5573,13 @@ class _TableCellContentState extends State<_TableCellContent> {
+ 
+     return MouseRegion(
+       key: widget.cellKey,
+-      onEnter: (_) {
+-        widget.onHover();
+-        _setCellHover(true);
+-      },
+-      onExit: (_) => _setCellHover(false),
++      onEnter: widget.readOnly
++          ? null
++          : (_) {
++              widget.onHover();
++              _setCellHover(true);
++            },
++      onExit: widget.readOnly ? null : (_) => _setCellHover(false),
+       child: GestureDetector(
+         behavior: HitTestBehavior.opaque,
+         onTapDown: (_) {
+@@ -5799,9 +5821,11 @@ class _TableReorderGrip extends StatefulWidget {
+   const _TableReorderGrip({
+     required this.axis,
+     required this.color,
++    required this.tooltipAnchor,
+     this.onReorderByDelta,
+   });
+ 
++  final Alignment tooltipAnchor;
+   final Axis axis;
+   final Color color;
+   final ValueChanged<int>? onReorderByDelta;
+@@ -5819,6 +5843,7 @@ class _TableReorderGripState extends State<_TableReorderGrip> {
+     final isRow = widget.axis == Axis.vertical;
+     return BlockEditorTooltip(
+       message: isRow ? 'Drag to reorder row' : 'Drag to reorder column',
++      anchorAlignment: widget.tooltipAnchor,
+       waitDuration: const Duration(milliseconds: 500),
+       preferBelow: false,
+       child: MouseRegion(
+@@ -5847,11 +5872,9 @@ class _TableReorderGripState extends State<_TableReorderGrip> {
+           onPanCancel: widget.onReorderByDelta == null
+               ? null
+               : () => _dragAccumulated = 0,
+-          child: Padding(
+-            padding: EdgeInsets.symmetric(
+-              horizontal: isRow ? 0 : 2,
+-              vertical: isRow ? 2 : 0,
+-            ),
++          child: SizedBox(
++            height: isRow ? _TableInlineControls.gripExtent : null,
++            width: isRow ? null : _TableInlineControls.gripExtent,
+             child: Icon(
+               Icons.drag_indicator_rounded,
+               size: 14,
+@@ -5865,8 +5888,15 @@ class _TableReorderGripState extends State<_TableReorderGrip> {
+ }
+ 
+ class _TableInlineControls extends StatelessWidget {
++  static const buttonSize = 22.0;
++  static const padding = 2.0;
++  static const gripExtent = 18.0;
++  static const rowHeight = 2 * padding + gripExtent + 2 * buttonSize;
++  static const columnHeight = 2 * padding + buttonSize;
++
+   const _TableInlineControls({
+     required this.addTooltip,
++    this.tooltipAnchor = Alignment.topCenter,
+     required this.deleteTooltip,
+     required this.onAdd,
+     required this.onDelete,
+@@ -5879,6 +5909,7 @@ class _TableInlineControls extends StatelessWidget {
+   });
+ 
+   final Axis axis;
++  final Alignment tooltipAnchor;
+   final String addTooltip;
+   final String deleteTooltip;
+   final VoidCallback? onAdd;
+@@ -5903,6 +5934,7 @@ class _TableInlineControls extends StatelessWidget {
+       // Notion-style grip: drag to reorder, click arrows for one-step moves.
+       _TableReorderGrip(
+         axis: axis,
++        tooltipAnchor: tooltipAnchor,
+         onReorderByDelta: onReorderByDelta,
+         color: editorTheme.mutedForeground.withValues(alpha: 0.72),
+       ),
+@@ -5947,11 +5979,13 @@ class _TableInlineControls extends StatelessWidget {
+       ],
+       _TableActionButton(
+         tooltip: addTooltip,
++        tooltipAnchor: tooltipAnchor,
+         icon: Icons.add_rounded,
+         onPressed: onAdd,
+       ),
+       _TableActionButton(
+         tooltip: deleteTooltip,
++        tooltipAnchor: tooltipAnchor,
+         icon: Icons.remove_rounded,
+         tone: _TableActionTone.destructive,
+         onPressed: onDelete,
+@@ -5983,7 +6017,7 @@ class _TableInlineControls extends StatelessWidget {
+           ],
+         ),
+         child: Padding(
+-          padding: const EdgeInsets.all(2),
++          padding: const EdgeInsets.all(padding),
+           child: isRow
+               ? Column(mainAxisSize: MainAxisSize.min, children: children)
+               : Row(mainAxisSize: MainAxisSize.min, children: children),
+@@ -6099,7 +6133,7 @@ class _TableAlignmentButton extends StatelessWidget {
+                 color: background,
+               ),
+               child: SizedBox.square(
+-                dimension: 22,
++                dimension: _TableInlineControls.buttonSize,
+                 child: Icon(icon, size: 13, color: foreground),
+               ),
+             ),
+@@ -6112,49 +6146,26 @@ class _TableAlignmentButton extends StatelessWidget {
+ 
+ enum _TableActionTone { neutral, destructive }
+ 
+-class _TableActionButton extends StatelessWidget {
++class _TableActionButton extends StatefulWidget {
+   const _TableActionButton({
+     required this.tooltip,
+     required this.icon,
+     required this.onPressed,
+     this.tone = _TableActionTone.neutral,
++    this.tooltipAnchor = Alignment.topCenter,
+   });
+ 
++  final Alignment tooltipAnchor;
+   final String tooltip;
+   final IconData icon;
+   final VoidCallback? onPressed;
+   final _TableActionTone tone;
+ 
+   @override
+-  Widget build(BuildContext context) {
+-    return _TableActionButtonInner(
+-      tooltip: tooltip,
+-      icon: icon,
+-      onPressed: onPressed,
+-      tone: tone,
+-    );
+-  }
++  State<_TableActionButton> createState() => _TableActionButtonState();
+ }
+ 
+-class _TableActionButtonInner extends StatefulWidget {
+-  const _TableActionButtonInner({
+-    required this.tooltip,
+-    required this.icon,
+-    required this.onPressed,
+-    required this.tone,
+-  });
+-
+-  final String tooltip;
+-  final IconData icon;
+-  final VoidCallback? onPressed;
+-  final _TableActionTone tone;
+-
+-  @override
+-  State<_TableActionButtonInner> createState() =>
+-      _TableActionButtonInnerState();
+-}
+-
+-class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
++class _TableActionButtonState extends State<_TableActionButton> {
+   bool _hovered = false;
+   bool _pressed = false;
+ 
+@@ -6175,24 +6186,25 @@ class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
+   Widget build(BuildContext context) {
+     final editorTheme = BlockEditorThemeData.fromContext(context);
+     final enabled = widget.onPressed != null;
+-    final destructive = widget.tone == _TableActionTone.destructive;
++    // Merely passing over a cell should not signal a destructive action.
++    final destructive =
++        enabled &&
++        widget.tone == _TableActionTone.destructive &&
++        (_hovered || _pressed);
+     final accent = destructive
+-        ? const Color(0xFFDC2626)
++        ? editorTheme.destructive
+         : editorTheme.mutedForeground;
+     final foreground = enabled
+         ? accent
+         : editorTheme.mutedForeground.withValues(alpha: 0.32);
+-    final fillAlpha = !enabled
+-        ? 0.18
+-        : _pressed
++    final fillAlpha = _pressed
+         ? 0.18
+         : _hovered
+         ? 0.12
+-        : destructive
+-        ? 0.08
+         : 0.0;
+     return BlockEditorTooltip(
+       message: widget.tooltip,
++      anchorAlignment: widget.tooltipAnchor,
+       waitDuration: const Duration(milliseconds: 650),
+       preferBelow: false,
+       child: Semantics(
+@@ -6218,17 +6230,15 @@ class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
+             child: DecoratedBox(
+               decoration: BoxDecoration(
+                 border: Border.all(
+-                  color: destructive && enabled
++                  color: destructive
+                       ? accent.withValues(alpha: 0.22)
+                       : Colors.transparent,
+                 ),
+                 borderRadius: BorderRadius.circular(6),
+-                color: destructive
+-                    ? accent.withValues(alpha: fillAlpha)
+-                    : editorTheme.muted.withValues(alpha: fillAlpha),
++                color: accent.withValues(alpha: fillAlpha),
+               ),
+               child: SizedBox.square(
+-                dimension: 22,
++                dimension: _TableInlineControls.buttonSize,
+                 child: Icon(widget.icon, size: 14, color: foreground),
+               ),
+             ),
 diff --git a/packages/block_editor/lib/src/theme/markdown_document_theme.dart b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
-index 90a042d..6123410 100644
+index 90a042d..b356740 100644
 --- a/packages/block_editor/lib/src/theme/markdown_document_theme.dart
 +++ b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
 @@ -438,6 +438,15 @@ final class MarkdownDocumentThemeData {
@@ -118,14 +577,22 @@ index 90a042d..6123410 100644
      final cell = body.copyWith(fontSize: 15, height: 22 / 15);
      return base.copyWith(
        fileLayout: true,
-@@ -466,6 +475,7 @@ final class MarkdownDocumentThemeData {
+@@ -466,8 +475,14 @@ final class MarkdownDocumentThemeData {
        todoMarkerVerticalOffset: 0,
        quoteStyle: body.copyWith(color: tone(0.74)),
        quoteBorder: tone(0.27),
 +      linkColor: link,
        tableBorder: tone(0.15),
-       tableHeaderBackground: tone(0.045),
+-      tableHeaderBackground: tone(0.045),
++      // Paint over the grid and header in place. A wash pre-blended against
++      // the page erases the header tint and the table's outside rule.
++      tableHeaderBackground: foreground.withValues(alpha: 0.055),
++      tableHoverCellBackground: foreground.withValues(alpha: 0.065),
++      tableActiveCellBackground: link.withValues(alpha: 0.10),
++      tableFocusRing: link.withValues(alpha: 0.90),
        tableCellStyle: cell,
+       tableHeaderStyle: cell.copyWith(fontWeight: material.FontWeight.w600),
+       inlineCodeStyle: mono,
 diff --git a/packages/block_editor/test/plugins/code_tab_stops_test.dart b/packages/block_editor/test/plugins/code_tab_stops_test.dart
 index 0383d48..d127295 100644
 --- a/packages/block_editor/test/plugins/code_tab_stops_test.dart
@@ -180,13 +647,119 @@ index 0383d48..d127295 100644
        expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
      });
    }
+diff --git a/packages/block_editor/test/rendering/block_widgets_test.dart b/packages/block_editor/test/rendering/block_widgets_test.dart
+index 3261272..806ea4a 100644
+--- a/packages/block_editor/test/rendering/block_widgets_test.dart
++++ b/packages/block_editor/test/rendering/block_widgets_test.dart
+@@ -1096,6 +1096,72 @@ void main() {
+       expect(hoveredColor, isNot(const Color(0x663B82F6)));
+     });
+ 
++    for (final brightness in Brightness.values) {
++      testWidgets('file table keeps hover local while editing in $brightness', (
++        tester,
++      ) async {
++        late MarkdownDocumentThemeData theme;
++        await tester.pumpWidget(
++          MaterialApp(
++            theme: ThemeData(brightness: brightness),
++            home: Scaffold(
++              body: Builder(
++                builder: (context) {
++                  theme = MarkdownDocumentThemeData.file(
++                    context,
++                    density: MarkdownDocumentDensity.compact,
++                  );
++                  return MarkdownDocumentTheme(
++                    data: theme,
++                    child: TableWidget(
++                      blockId: 'file',
++                      headers: const ['A', 'B'],
++                      rows: const [
++                        ['1', '2'],
++                        ['3', '4'],
++                      ],
++                      alignments: const [],
++                      onEvent: (_) {},
++                    ),
++                  );
++                },
++              ),
++            ),
++          ),
++        );
++        BoxDecoration cell(String key) =>
++            tester
++                    .widget<DecoratedBox>(
++                      find.byKey(ValueKey('block-editor-table-cell-file-$key')),
++                    )
++                    .decoration
++                as BoxDecoration;
++        final bounds = tester.getRect(find.byType(Table));
++        await hoverTableCell(tester, 'B');
++        final wash = cell('header--1-1').color!;
++        expect(wash, theme.tableHoverCellBackground);
++        expect(wash.a, inExclusiveRange(0.03, 0.15));
++        expect(theme.tableHeaderBackground.a, lessThan(1));
++        expect(cell('header--1-0').color, Colors.transparent);
++
++        await activateTableCell(tester, '1');
++        await hoverTableCell(tester, '4');
++        expect(cell('row-0-0').color, theme.tableActiveCellBackground);
++        expect(cell('row-0-0').border!.top.color, theme.tableFocusRing);
++        expect(cell('row-1-1').color, wash);
++        expect(cell('row-1-0').color, Colors.transparent);
++        expect(cell('row-0-1').color, Colors.transparent);
++        expect(cell('header--1-1').color, Colors.transparent);
++        expect(focusedTextField(tester).controller!.text, '1');
++
++        await hoverOutsideEditor(tester);
++        await tester.pump();
++        expect(cell('row-1-1').color, Colors.transparent);
++        expect(cell('row-0-0').color, theme.tableActiveCellBackground);
++        expect(tester.getRect(find.byType(Table)), bounds);
++      });
++    }
++
+     testWidgets('cell surface does not use scoped text selection color', (
+       tester,
+     ) async {
+@@ -1897,7 +1963,9 @@ void main() {
+       await deleteColumnGesture.up();
+     });
+ 
+-    testWidgets('emits TapEvent on tap in read-only mode', (tester) async {
++    testWidgets('read-only tables ignore hover and still emit taps', (
++      tester,
++    ) async {
+       BlockEvent? received;
+       await tester.pumpWidget(
+         wrap(
+@@ -1918,6 +1986,15 @@ void main() {
+           ),
+         ),
+       );
++      await hoverTableCell(tester, '1');
++      expect(find.byTooltip('Add row'), findsNothing);
++      final surfaces = tester.widgetList<DecoratedBox>(
++        _tableCellSurfaceFinder('table1'),
++      );
++      expect(surfaces, hasLength(4));
++      for (final surface in surfaces) {
++        expect((surface.decoration as BoxDecoration).color, Colors.transparent);
++      }
+       await tester.tap(find.byType(DecoratedBox).last);
+       expect(received, isA<TapEvent>());
+       expect((received as TapEvent).blockId, 'table1');
 diff --git a/plan.md b/plan.md
-index 88ef023..2e44e10 100644
+index 88ef023..d9d732b 100644
 --- a/plan.md
 +++ b/plan.md
-@@ -1,5 +1,7 @@
+@@ -1,5 +1,9 @@
  # VT-114 Markdown file typography
  
++- [x] Keep hover distinct from cell focus, protect neighboring text and align the tooltip surface with the editor toolbar.
++
 +- [x] Review wrapped selection and link contrast in the actual host color schemes.
 +
  - [x] Separate standalone file layout from embedded document defaults.

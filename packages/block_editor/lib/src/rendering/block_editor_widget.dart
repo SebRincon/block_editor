@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
 import 'composition_scope.dart';
@@ -731,6 +732,44 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     final at = _multiClickSelectionAt;
     if (at == null) return false;
     return DateTime.now().difference(at) < const Duration(milliseconds: 500);
+  }
+
+  // Use the laid-out glyph so inline styles, prefixes, wrapped lines and
+  // expanded variables all place the menu at the slash, even after filtering.
+  Rect? _slashAnchor() {
+    final id = _slashTriggerBlockId;
+    if (id == null || _slashTriggerOffset < 1) return null;
+    final renderer = _findRichTextRenderer(id);
+    if (renderer == null) return null;
+    RenderParagraph? paragraph;
+    void visit(RenderObject child) {
+      if (paragraph != null) return;
+      if (child is RenderParagraph) {
+        paragraph = child;
+      } else {
+        child.visitChildren(visit);
+      }
+    }
+
+    final root = renderer.context.findRenderObject();
+    if (root == null) return null;
+    visit(root);
+    final text = paragraph;
+    if (text == null || !text.hasSize) return null;
+    final offset = modelToVisualOffset(
+      renderer.widget.delta,
+      _slashTriggerOffset - 1,
+      widget.variables,
+    );
+    final boxes = text.getBoxesForSelection(
+      TextSelection(baseOffset: offset, extentOffset: offset + 1),
+    );
+    if (boxes.isEmpty) return null;
+    final box = boxes.first.toRect();
+    return Rect.fromPoints(
+      text.localToGlobal(box.topLeft),
+      text.localToGlobal(box.bottomRight),
+    );
   }
 
   void _showSlashMenu({required String blockId, required int triggerOffset}) {
@@ -2698,6 +2737,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         triggerOffset: _slashTriggerOffset,
         onDismiss: _hideSlashMenu,
         allowedBlockTypes: widget.slashCommandAllowlist,
+        triggerRect: _slashAnchor,
+        editorScrollController: _scrollController,
       ),
       child: OverlayPortal(
         controller: _actionMenuController,

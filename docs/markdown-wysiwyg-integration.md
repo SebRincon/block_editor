@@ -7,6 +7,14 @@ This document captures the current state of the `block_editor` work intended for
 - The user can toggle between block editing and raw Markdown editing in the host editor.
 - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
 
+## 2026-12-18 · VT-114 slash commands
+
+The editor keeps keyboard focus while the menu is open. It measures the slash glyph after layout and fits the menu inside the intersection of the editor and its overlay. The near edge stays attached as the result list shrinks. Passing a block key still supports menu hosts without a glyph measurement.
+
+Common commands lead the list. Plugin descriptions supply search aliases and custom types retain their configured groups and icons. Filtered results group insertions above actions. Use Enter or Tab to accept the selection. Escape leaves the query in the text. A restricted host with `allowedBlockTypes` gets only matching insertions, with syntax hints and actions hidden.
+
+Use the existing `BlockEditorPopupSurface` with `elevated` for this overlay. Other popups keep the previous styling.
+
 ## 2026-12-18 · VT-114 file layout
 
 Dragging a row or column grip previews the actual cell text and shifts neighbors at their measured midpoints. The header stays above body rows. A column carries its header, alignment and all its cells. The editor keeps the original document until release, when a changed destination produces one move event. Escape, pointer cancellation and returning to the original slot discard the preview. Custom widths and heights move with their cells in the editor. Markdown pipe syntax does not store these dimensions.

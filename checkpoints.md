@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Slash menu
+
+### Scope
+
+Use the editor popup and host colors for compact rows. Preserve the registry, the restricted host allowlist and the existing document transaction. Separate insertions from conversion and destructive actions.
+
+### Measured result
+
+The macOS profile app in a 1360 × 935 window showed 11 full commands in the first view, up from six. In the split editor, the inline menu moved from the paragraph margin to the typed slash, 160 px to the right. Filtering above a lower line to `/h2` reduced the gap from roughly 150 px to 6 px. Typing `/todo` after prose now offers a new task first and keeps conversion available below it.
+
+### Verification
+
+All 939 package tests passed, including 31 slash tests. The new checks cover ordering, hints, filtering, Tab, undo, explicit conversion, restricted hosts, stationary mouse behavior, Home and End, and edits before a pending scroll completes. Package analysis passed. The host checks cover packaged fonts, pane boundaries and a resize at 150% text scale. The macOS window captures use disposable notes and synthetic input. Physical keyboard and VoiceOver testing remain open.
+
 ## 2026-12-18 · Live table reordering
 
 ### Scope

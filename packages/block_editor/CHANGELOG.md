@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Unreleased — 2026-12-18
 
+- Show common slash commands first in compact rows with optional Markdown hints. Keep insertions above conversions and keep the selected row visible as you filter, scroll or switch between keyboard and mouse. Position the menu beside the slash within the editor pane.
+
 - Preview row and column moves while dragging. Use the measured cell sizes for dropping, preserve custom dimensions and fix the error that could prevent the document from receiving a move.
 
 - Keep file table headers and borders visible under hover. Highlight just the pointed cell, keep the focus ring on the editing cell and leave space for table controls. Editor tooltips use the host popover colors.

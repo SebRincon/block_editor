@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +64,169 @@ Widget _menuWidget({
 }
 
 void main() {
+  group('Slash menu choices', () {
+    Future<BlockController> show(
+      WidgetTester t,
+      String text, {
+      Set<String>? allowed,
+    }) async {
+      final ctrl = _ctrl([_para('a', text)]);
+      ctrl.collapseSelection('a', text.length);
+      await t.pumpWidget(
+        _menuWidget(
+          ctrl: ctrl,
+          triggerOffset: text.indexOf('/') + 1,
+          onDismiss: () {},
+          allowedBlockTypes: allowed,
+        ),
+      );
+      await t.pumpAndSettle();
+      return ctrl;
+    }
+
+    testWidgets('common commands are compact with separate syntax hints', (
+      t,
+    ) async {
+      await show(t, '/');
+      expect(find.text('Basic blocks'), findsOneWidget);
+      expect(find.text('h1, #, large section title'), findsNothing);
+      final labels = [
+        'Text',
+        'To-do',
+        'Heading 1',
+        'Heading 2',
+        'Heading 3',
+        'Table',
+      ];
+      final points = labels.map((s) => t.getCenter(find.text(s))).toList();
+      for (var i = 1; i < points.length; i++) {
+        expect(points[i].dy - points[i - 1].dy, inInclusiveRange(30, 38));
+        expect(
+          points[i].dx - t.getSize(find.text(labels[i])).width / 2,
+          closeTo(t.getTopLeft(find.text('Text')).dx, 1),
+        );
+      }
+      expect(t.getCenter(find.text('##')).dy, closeTo(points[3].dy, 1));
+    });
+
+    testWidgets('todo inserts below prose before offering conversion', (
+      t,
+    ) async {
+      final ctrl = await show(t, 'Keep this /todo');
+      expect(find.text('To-do'), findsOneWidget);
+      expect(find.text('Turn into To-do'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      final blocks = ctrl.document.blocks;
+      expect(blocks.map((b) => b.type), [
+        BlockTypes.paragraph,
+        BlockTypes.todo,
+      ]);
+      expect(blocks.first.delta!.plainText, 'Keep this ');
+      ctrl.undo();
+      expect(ctrl.document.blocks.single.delta!.plainText, 'Keep this /todo');
+    });
+
+    testWidgets('a stationary pointer does not undo keyboard scrolling', (
+      t,
+    ) async {
+      await show(t, '/');
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(t.getCenter(find.text('Heading 2')));
+      await t.pump();
+      Finder selected(String label) => find.ancestor(
+        of: find.text(label),
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.selected == true,
+        ),
+      );
+      expect(selected('Heading 2'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(selected('Delete block'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyH);
+      await t.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await t.pumpAndSettle();
+      expect(selected('Heading 2'), findsOneWidget);
+      expect(
+        t
+            .getRect(find.byType(Scrollable))
+            .contains(t.getCenter(find.text('Heading 2'))),
+        isTrue,
+      );
+    });
+
+    testWidgets(
+      'filtering after a rapid keyboard jump cannot reuse stale row keys',
+      (t) async {
+        await show(t, '/');
+        await t.sendKeyEvent(LogicalKeyboardKey.end);
+        await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await t.pumpAndSettle();
+        expect(find.text('No results'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets('an explicit conversion keeps the paragraph text', (t) async {
+      final ctrl = await show(t, 'Keep this /h2');
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(ctrl.document.blocks.single.type, BlockTypes.heading2);
+      expect(ctrl.document.blocks.single.delta!.plainText, 'Keep this ');
+    });
+
+    testWidgets('End reveals the last row and Home restores the first one', (
+      t,
+    ) async {
+      await show(t, '/');
+      final viewport = t.getRect(find.byType(Scrollable));
+      await t.sendKeyEvent(LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(viewport.contains(t.getCenter(find.text('Delete block'))), isTrue);
+      final last = find.ancestor(
+        of: find.text('Delete block'),
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.selected == true,
+        ),
+      );
+      final popup = t.getRect(find.byType(BlockEditorPopupSurface));
+      expect(popup.bottom - t.getBottomLeft(last).dy, inInclusiveRange(4, 8));
+      await t.sendKeyEvent(LogicalKeyboardKey.home);
+      await t.pumpAndSettle();
+      expect(viewport.contains(t.getCenter(find.text('Text'))), isTrue);
+    });
+
+    testWidgets('strings containing a short alias do not suggest an action', (
+      t,
+    ) async {
+      await show(t, '/pineapple');
+      expect(find.text('No results'), findsOneWidget);
+    });
+
+    testWidgets('exact Markdown aliases take priority over shorter prefixes', (
+      t,
+    ) async {
+      final ctrl = await show(t, '/##');
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pump();
+      expect(ctrl.document.blocks.single.type, BlockTypes.heading2);
+    });
+
+    testWidgets('constrained hosts filter by todo without syntax or actions', (
+      t,
+    ) async {
+      await show(t, '/todo', allowed: {BlockTypes.todo, BlockTypes.paragraph});
+      expect(find.text('To-do'), findsOneWidget);
+      expect(find.text('- [ ]'), findsNothing);
+      expect(find.textContaining('Turn into'), findsNothing);
+    });
+  });
+
   group('SlashCommandMenu — renders', () {
     testWidgets('menu renders with entries from registry', (tester) async {
       final ctrl = _ctrl([_emptyPara('a')]);

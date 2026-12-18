@@ -121,7 +121,11 @@ class BlockEditorPopupSurface extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = EdgeInsets.zero,
+    this.elevated = false,
   });
+
+  /// Separate a floating menu from text directly behind it.
+  final bool elevated;
 
   /// Popup content.
   final Widget child;
@@ -132,12 +136,15 @@ class BlockEditorPopupSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
+    final radius = BorderRadius.circular(
+      elevated ? editorTheme.radiusLg : editorTheme.radiusMd,
+    );
     if (!blockEditorUsesShadcn(context)) {
       return material.Material(
-        elevation: 0,
+        elevation: elevated ? 5 : 0,
         color: editorTheme.popover,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(editorTheme.radiusMd),
+          borderRadius: radius,
           side: BorderSide(color: editorTheme.border),
         ),
         child: Padding(padding: padding, child: child),
@@ -148,7 +155,18 @@ class BlockEditorPopupSurface extends StatelessWidget {
       filled: true,
       fillColor: editorTheme.popover,
       borderColor: editorTheme.border,
-      borderRadius: BorderRadius.circular(editorTheme.radiusMd),
+      borderRadius: radius,
+      boxShadow: elevated
+          ? [
+              BoxShadow(
+                color: material.Colors.black.withValues(
+                  alpha: theme.brightness == Brightness.dark ? .32 : .13,
+                ),
+                blurRadius: 18,
+                offset: const Offset(0, 5),
+              ),
+            ]
+          : null,
       surfaceBlur: theme.surfaceBlur,
       surfaceOpacity: theme.surfaceOpacity,
       padding: padding,

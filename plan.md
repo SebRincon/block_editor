@@ -1,5 +1,7 @@
 # VT-114 Markdown file typography
 
+- [x] Make the slash menu easier to scan, anchor it beside the typed slash and verify insertion, conversion and keyboard selection in a split editor.
+
 - [x] Preview row and column moves in the grid and commit once on drop. Exercise unequal dimensions, cancellation and undo.
 
 - [x] Keep hover distinct from cell focus, protect neighboring text and align the tooltip surface with the editor toolbar.

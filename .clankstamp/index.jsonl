@@ -5,3 +5,4 @@
 {"created_at":"2026-12-18T18:30:29.358885Z","hunks":72,"run_id":"run_20261218_183029_VT-114","status":"ready","title":"Check soft wraps and link contrast in Markdown files","updated_at":"2026-12-18T19:27:50.965492Z"}
 {"created_at":"2026-12-18T20:47:55.20417Z","hunks":27,"run_id":"run_20261218_204755_VT-114-slash","status":"ready","title":"VT-114 Markdown slash commands and keyboard selection","updated_at":"2026-12-18T20:47:55.20417Z"}
 {"created_at":"2026-12-18T21:23:29.15536Z","hunks":36,"run_id":"run_20261218_212329_VT-114-references","status":"ready","title":"VT-114 Reference forms and first-cell focus","updated_at":"2026-12-18T21:23:29.15536Z"}
+{"created_at":"2026-12-18T22:11:22.580432Z","hunks":17,"run_id":"run_20261218_221122_VT-114-popups","status":"ready","title":"VT-114 Compact destination popups","updated_at":"2026-12-18T22:11:22.580432Z"}

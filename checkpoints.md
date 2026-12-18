@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Reference commands and table input
+
+### Scope
+
+The command audit found five unusable reference blocks and a table that swallowed typing before the first click. Collect and validate the target before touching the document. Let the host pick and open files. Keep the restricted host and existing inline links unchanged.
+
+### Measured result
+
+The desktop audit exercised 25 insertions from both an empty line and a sentence, 10 conversions, Duplicate and Delete. A fresh file editor reopened all five new reference types with their original destinations. A second pass restored the pre-command Markdown and then the confirmed result in all 62 scenarios. In both insertion contexts, immediate table typing appeared in the first body cell and the saved Markdown.
+
+### Verification
+
+All 946 package tests passed, including seven new reference codec checks. Package analysis passed. The host supplies light and dark checks covering validation, picker cancellation, edit, reopen, open callbacks and typing after table insertion. The host picker tests use a substitute platform implementation. No external players were launched.
+
 ## 2026-12-18 · Slash menu
 
 ### Scope

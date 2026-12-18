@@ -1,5 +1,6 @@
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart'
@@ -3778,9 +3779,31 @@ class _TableWidgetState extends State<TableWidget> {
   List<String>? _optimisticHeaders;
   List<List<String>>? _optimisticRows;
   List<String>? _optimisticAlignments;
+  StreamSubscription<String>? _focusRequests;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _focusRequests?.cancel();
+    _focusRequests = BlockEditorScope.maybeOf(context)
+        ?.controller
+        ?.focusRequests
+        .listen((id) {
+          if (!mounted || widget.blockId != id || widget.rows.isEmpty) return;
+          _cellStateKey(
+            header: false,
+            rowIndex: 0,
+            columnIndex: 0,
+          ).currentState?.focusFromKeyboard(
+            placement: _TableCellCaretPlacement.start,
+            preferredColumn: null,
+          );
+        });
+  }
 
   @override
   void dispose() {
+    _focusRequests?.cancel();
     _resetDrag();
     super.dispose();
   }

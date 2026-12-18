@@ -114,6 +114,7 @@ class BlockEditorWidget extends StatefulWidget {
     this.slashCommandAllowlist,
     this.onColorPickerRequested,
     this.sourceEditingConfig,
+    this.referenceActions,
     this.imageConfig,
     this.videoConfig,
     this.youTubeConfig,
@@ -195,6 +196,9 @@ class BlockEditorWidget extends StatefulWidget {
 
   /// Optional configuration for image blocks (local base directory, etc.).
   final ImageBlockConfig? imageConfig;
+
+  /// File selection and opening provided by the host.
+  final BlockReferenceActions? referenceActions;
 
   /// Optional configuration for video blocks.
   final VideoBlockConfig? videoConfig;
@@ -2703,6 +2707,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         cursorColor: cursorColor,
         selectionColor: selectionColor,
         sourceEditingConfig: widget.sourceEditingConfig,
+        referenceActions: widget.referenceActions,
         imageConfig: widget.imageConfig,
         videoConfig: widget.videoConfig,
         youTubeConfig: widget.youTubeConfig,
@@ -2777,6 +2782,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
       onInlineLinkActivated: widget.onInlineLinkActivated,
       sourceEditingConfig: widget.sourceEditingConfig,
+      referenceActions: widget.referenceActions,
       imageConfig: widget.imageConfig,
       videoConfig: widget.videoConfig,
       youTubeConfig: widget.youTubeConfig,

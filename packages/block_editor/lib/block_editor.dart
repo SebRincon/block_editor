@@ -11,6 +11,7 @@ export 'src/model/inline_attributes.dart';
 export 'src/model/delta_op.dart';
 export 'src/model/text_delta.dart';
 export 'src/model/block_node.dart';
+export 'src/model/block_reference.dart';
 export 'src/model/block_document.dart';
 export 'src/controller/block_controller.dart';
 export 'src/model/block_types.dart';

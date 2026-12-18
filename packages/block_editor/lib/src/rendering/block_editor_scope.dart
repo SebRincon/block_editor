@@ -30,6 +30,7 @@ class BlockEditorScope extends InheritedWidget {
     this.selectionColor,
     this.onEmbeddedInputFocusChanged,
     this.onInlineLinkActivated,
+    this.referenceActions,
     this.imageConfig,
     this.videoConfig,
     this.youTubeConfig,
@@ -77,6 +78,9 @@ class BlockEditorScope extends InheritedWidget {
   /// Optional configuration for image blocks.
   final ImageBlockConfig? imageConfig;
 
+  /// File selection and opening provided by the host.
+  final BlockReferenceActions? referenceActions;
+
   /// Optional configuration for video blocks.
   final VideoBlockConfig? videoConfig;
 
@@ -112,6 +116,7 @@ class BlockEditorScope extends InheritedWidget {
         selectionColor != oldWidget.selectionColor ||
         onEmbeddedInputFocusChanged != oldWidget.onEmbeddedInputFocusChanged ||
         onInlineLinkActivated != oldWidget.onInlineLinkActivated ||
+        referenceActions != oldWidget.referenceActions ||
         imageConfig != oldWidget.imageConfig ||
         videoConfig != oldWidget.videoConfig ||
         youTubeConfig != oldWidget.youTubeConfig ||

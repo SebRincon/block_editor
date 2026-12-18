@@ -1,5 +1,7 @@
 library;
 
+import 'reference_editor.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -62,6 +64,7 @@ const _syntax = {
 };
 
 const _icons = {
+  ...referenceIcons,
   BlockTypes.paragraph: LucideIcons.type,
   BlockTypes.todo: LucideIcons.listTodo,
   BlockTypes.heading1: LucideIcons.heading1,
@@ -78,11 +81,6 @@ const _icons = {
   BlockTypes.divider: LucideIcons.minus,
   BlockTypes.code: LucideIcons.code,
   BlockTypes.callout: LucideIcons.info,
-  BlockTypes.link: LucideIcons.link,
-  BlockTypes.image: LucideIcons.image,
-  BlockTypes.video: LucideIcons.film,
-  BlockTypes.youtube: LucideIcons.squarePlay,
-  BlockTypes.file: LucideIcons.paperclip,
   BlockTypes.toc: LucideIcons.tableOfContents,
   BlockTypes.rawMarkdown: LucideIcons.fileCode,
   BlockTypes.math: LucideIcons.sigma,
@@ -170,6 +168,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
   late List<_MenuEntry> _filtered;
   late List<GlobalKey> _entryKeys;
   int _highlighted = 0;
+  _MenuEntry? _pendingReference;
   String _filter = '';
   StreamSubscription<DocumentChange>? _docSub;
 
@@ -247,6 +246,10 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
     final text = node?.delta?.plainText ?? '';
     final slashPos = widget.triggerOffset - 1;
     final next = text.substring(slashPos + 1, _filterEnd(text));
+    if (_pendingReference != null && next != _filter) {
+      _dismiss();
+      return;
+    }
     if (next == _filter) return;
     _applyFilter(next);
   }
@@ -258,6 +261,10 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
   KeyEventResult handleKey(KeyEvent event, {bool mutateDocument = false}) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    if (_pendingReference != null) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) _dismiss();
+      return KeyEventResult.handled;
     }
     final key = event.logicalKey;
 
@@ -499,11 +506,24 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
   }
 
   void _confirm(_MenuEntry entry) {
-    widget.controller.runBatch(() => _execute(entry));
+    if (BlockReference.names.containsKey(entry.blockType) &&
+        widget.allowedBlockTypes == null) {
+      setState(() => _pendingReference = entry);
+      return;
+    }
+    _commit(entry);
+  }
+
+  void _commit(_MenuEntry entry, [BlockReference? reference]) {
+    if (!slashStillPresent) {
+      _dismiss();
+      return;
+    }
+    widget.controller.runBatch(() => _execute(entry, reference));
     _dismiss();
   }
 
-  void _execute(_MenuEntry entry) {
+  void _execute(_MenuEntry entry, BlockReference? reference) {
     final blockId = widget.triggerBlockId;
     final node = widget.controller.document.findById(blockId);
     if (node == null) return;
@@ -533,6 +553,24 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
         (updatedNode?.delta == null || updatedNode!.delta!.plainText.isEmpty);
     final insertType = entry.blockType!;
     String focusBlockId = blockId;
+
+    if (reference != null) {
+      final card = reference.toNode(id: isEmpty ? blockId : null);
+      if (isEmpty) {
+        widget.controller.update(blockId, card);
+      } else {
+        widget.controller.insertSibling(blockId, card);
+      }
+      // Reference blocks have no text cursor. Continue in a real paragraph.
+      final next = BlockNode(
+        type: BlockTypes.paragraph,
+        delta: TextDelta.empty(),
+      );
+      widget.controller.insertSibling(card.id, next);
+      widget.controller.collapseSelection(next.id, 0);
+      entry.config.onSelected();
+      return;
+    }
 
     if (isEmpty) {
       // Structural / non-text-like targets cannot use transformType (canTurnInto
@@ -697,7 +735,8 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
     double overlayHeight,
   ) {
     const gap = 6.0;
-    final width = math.min(_menuWidth, bounds.width);
+    final pending = _pendingReference;
+    final width = math.min(pending == null ? _menuWidth : 348.0, bounds.width);
     final left = anchor.left.clamp(
       bounds.left,
       math.max(bounds.left, bounds.right - width),
@@ -719,7 +758,14 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
         elevated: true,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: height),
-          child: _filtered.isEmpty
+          child: pending != null
+              ? ReferenceEditor(
+                  type: pending.blockType!,
+                  actions: BlockEditorScope.maybeOf(context)?.referenceActions,
+                  onCancel: _dismiss,
+                  onAccept: (value) => _commit(pending, value),
+                )
+              : _filtered.isEmpty
               ? Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,

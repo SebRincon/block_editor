@@ -1096,6 +1096,72 @@ void main() {
       expect(hoveredColor, isNot(const Color(0x663B82F6)));
     });
 
+    for (final brightness in Brightness.values) {
+      testWidgets('file table keeps hover local while editing in $brightness', (
+        tester,
+      ) async {
+        late MarkdownDocumentThemeData theme;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  theme = MarkdownDocumentThemeData.file(
+                    context,
+                    density: MarkdownDocumentDensity.compact,
+                  );
+                  return MarkdownDocumentTheme(
+                    data: theme,
+                    child: TableWidget(
+                      blockId: 'file',
+                      headers: const ['A', 'B'],
+                      rows: const [
+                        ['1', '2'],
+                        ['3', '4'],
+                      ],
+                      alignments: const [],
+                      onEvent: (_) {},
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        BoxDecoration cell(String key) =>
+            tester
+                    .widget<DecoratedBox>(
+                      find.byKey(ValueKey('block-editor-table-cell-file-$key')),
+                    )
+                    .decoration
+                as BoxDecoration;
+        final bounds = tester.getRect(find.byType(Table));
+        await hoverTableCell(tester, 'B');
+        final wash = cell('header--1-1').color!;
+        expect(wash, theme.tableHoverCellBackground);
+        expect(wash.a, inExclusiveRange(0.03, 0.15));
+        expect(theme.tableHeaderBackground.a, lessThan(1));
+        expect(cell('header--1-0').color, Colors.transparent);
+
+        await activateTableCell(tester, '1');
+        await hoverTableCell(tester, '4');
+        expect(cell('row-0-0').color, theme.tableActiveCellBackground);
+        expect(cell('row-0-0').border!.top.color, theme.tableFocusRing);
+        expect(cell('row-1-1').color, wash);
+        expect(cell('row-1-0').color, Colors.transparent);
+        expect(cell('row-0-1').color, Colors.transparent);
+        expect(cell('header--1-1').color, Colors.transparent);
+        expect(focusedTextField(tester).controller!.text, '1');
+
+        await hoverOutsideEditor(tester);
+        await tester.pump();
+        expect(cell('row-1-1').color, Colors.transparent);
+        expect(cell('row-0-0').color, theme.tableActiveCellBackground);
+        expect(tester.getRect(find.byType(Table)), bounds);
+      });
+    }
+
     testWidgets('cell surface does not use scoped text selection color', (
       tester,
     ) async {
@@ -1897,7 +1963,9 @@ void main() {
       await deleteColumnGesture.up();
     });
 
-    testWidgets('emits TapEvent on tap in read-only mode', (tester) async {
+    testWidgets('read-only tables ignore hover and still emit taps', (
+      tester,
+    ) async {
       BlockEvent? received;
       await tester.pumpWidget(
         wrap(
@@ -1918,6 +1986,15 @@ void main() {
           ),
         ),
       );
+      await hoverTableCell(tester, '1');
+      expect(find.byTooltip('Add row'), findsNothing);
+      final surfaces = tester.widgetList<DecoratedBox>(
+        _tableCellSurfaceFinder('table1'),
+      );
+      expect(surfaces, hasLength(4));
+      for (final surface in surfaces) {
+        expect((surface.decoration as BoxDecoration).color, Colors.transparent);
+      }
       await tester.tap(find.byType(DecoratedBox).last);
       expect(received, isA<TapEvent>());
       expect((received as TapEvent).blockId, 'table1');

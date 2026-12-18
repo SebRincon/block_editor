@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Table hover and tooltips
+
+### Scope
+
+Review header and body hover, focus while moving between cells, row and column controls, and the action tooltip in both workbench themes.
+
+### Measured result
+
+The old hover was fully opaque. The new foreground overlay uses 6.5% opacity and keeps the header visible. A 32 px gap accommodates the 26 px column toolbar and 24 px append button. The host previously measured the add-column button 22 px inside the heading. It now clears the heading in both themes.
+
+### Verification
+
+923 package tests and package analysis passed. The host passes the dark and light pointer sequences, including focus retention in the package, delete tint, tooltip surface and pointer exit. The rest of the host matrix passed 353 CodeForge tests, 98 visual and layout checks and 219 IDE tests with one skip.
+
 ## 2026-12-18 · Visual regression review
 
 ### Scope

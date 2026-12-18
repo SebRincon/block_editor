@@ -477,7 +477,12 @@ final class MarkdownDocumentThemeData {
       quoteBorder: tone(0.27),
       linkColor: link,
       tableBorder: tone(0.15),
-      tableHeaderBackground: tone(0.045),
+      // Paint over the grid and header in place. A wash pre-blended against
+      // the page erases the header tint and the table's outside rule.
+      tableHeaderBackground: foreground.withValues(alpha: 0.055),
+      tableHoverCellBackground: foreground.withValues(alpha: 0.065),
+      tableActiveCellBackground: link.withValues(alpha: 0.10),
+      tableFocusRing: link.withValues(alpha: 0.90),
       tableCellStyle: cell,
       tableHeaderStyle: cell.copyWith(fontWeight: material.FontWeight.w600),
       inlineCodeStyle: mono,

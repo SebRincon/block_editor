@@ -3689,6 +3689,10 @@ final class _ResolvedTableCellNavigation {
 
 /// A GitHub-style Markdown table block.
 class TableWidget extends StatefulWidget {
+  /// Space between a file table and adjacent content for the floating
+  /// column toolbar (26 px plus clearance) and the append-row button.
+  static const double controlGutter = 32;
+
   /// Creates a [TableWidget] for the block identified by [blockId].
   const TableWidget({
     super.key,
@@ -3728,17 +3732,17 @@ class _TableWidgetState extends State<TableWidget> {
   final _controlPortal = OverlayPortalController();
   final _gridLink = LayerLink();
   bool _overControls = false;
-  static const double _columnControlGutter = 34;
+  static const double _columnControlGutter = TableWidget.controlGutter;
   static const double _rowHandleGutter = 34;
-  static const double _edgeAddGutter = 36;
+  static const double _edgeAddGutter = TableWidget.controlGutter;
   // Wide enough for grip + move arrows + align + add/delete (Spec 081).
   static const double _columnControlWidth = 188;
 
   /// Vertical row handle is narrow (stacked icons); keep within left gutter.
   static const double _rowControlWidth = 28;
-  static const double _controlHeight = 28;
+  static const double _controlHeight = _TableInlineControls.columnHeight;
   static const double _edgeAddSize = 24;
-  static const double _controlGap = 6;
+  static const double _controlGap = (_columnControlGutter - _controlHeight) / 2;
   static const double _defaultColumnWidth = 180;
   static const double _minColumnWidth = 96;
   static const double _maxColumnWidth = 560;
@@ -3836,9 +3840,9 @@ class _TableWidgetState extends State<TableWidget> {
         _activeRowIndex != null || _activeColumnIndex != null;
     final showControls =
         allowControls && (_hoveringTable || hasFocusedField || hasTrackedCell);
-    // Row/column band wash only while a field is focused — hover alone should
-    // only tint the single cell under the pointer (via per-cell hover state).
-    final showCrossBand = hasFocusedField;
+    // Hover moves the toolbar anchors, not the insertion point. File tables
+    // identify the editing cell by its ring and tint only the hovered cell.
+    final showCrossBand = hasFocusedField && !markdownTheme.fileLayout;
     if (showControls) {
       _scheduleControlAnchorUpdate(activeRowIndex, activeColumnIndex);
     }
@@ -4414,9 +4418,19 @@ class _TableWidgetState extends State<TableWidget> {
     final global = grid.localToGlobal(Offset.zero);
     final size = grid.size;
     final edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
-    // At the window's left or top edge a handle would be unreachable. Flip
-    // it to the opposite edge without changing the grid's origin or size.
-    final flipRow = global.dx < _rowHandleGutter;
+    // A split pane can start well inside the window. Prefer the free side
+    // of the document viewport so the row grip does not cover its divider.
+    final viewport = Scrollable.maybeOf(
+      context,
+      axis: Axis.vertical,
+    )?.context.findRenderObject();
+    var flipRow = global.dx < _rowHandleGutter;
+    if (!flipRow && viewport is RenderBox && viewport.hasSize) {
+      final x = viewport.globalToLocal(global).dx;
+      final room = viewport.size.width - x - size.width;
+      flipRow =
+          x < _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
+    }
     final flipColumn = global.dy < _columnControlGutter;
     final left = flipRow ? 0.0 : _rowHandleGutter;
     final top = flipColumn ? 0.0 : _columnControlGutter;
@@ -4626,9 +4640,12 @@ class _TableWidgetState extends State<TableWidget> {
       final rect = (_activeRowRect ?? _activeColumnRect)?.shift(
         gridRect.topLeft,
       );
-      final top = rect != null
-          ? (rect.center.dy - _controlHeight / 2).clamp(0.0, maxTop)
-          : (shellSize.height / 2 - _controlHeight / 2).clamp(0.0, maxTop);
+      // The row strip stacks a grip and two buttons vertically.
+      // Center its full height, including at the last row of a short table.
+      const stripHeight = _TableInlineControls.rowHeight;
+      final top = ((rect ?? gridRect).center.dy - stripHeight / 2)
+          .clamp(tableTop, math.max(tableTop, tableBottom - stripHeight))
+          .toDouble();
       // Notion: row grip + actions sit on the LEFT of the grid.
       final left = flipRow
           ? math.min(tableRight + 2, tableRight + edgeRoom - _rowControlWidth)
@@ -4639,6 +4656,9 @@ class _TableWidgetState extends State<TableWidget> {
           top: top,
           child: _TableInlineControls(
             axis: Axis.vertical,
+            tooltipAnchor: flipRow
+                ? Alignment.centerRight
+                : Alignment.centerLeft,
             addTooltip: 'Add row below',
             deleteTooltip: 'Delete row ${row + 1}',
             onAdd: () => _emitTableAction(
@@ -5553,11 +5573,13 @@ class _TableCellContentState extends State<_TableCellContent> {
 
     return MouseRegion(
       key: widget.cellKey,
-      onEnter: (_) {
-        widget.onHover();
-        _setCellHover(true);
-      },
-      onExit: (_) => _setCellHover(false),
+      onEnter: widget.readOnly
+          ? null
+          : (_) {
+              widget.onHover();
+              _setCellHover(true);
+            },
+      onExit: widget.readOnly ? null : (_) => _setCellHover(false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) {
@@ -5799,9 +5821,11 @@ class _TableReorderGrip extends StatefulWidget {
   const _TableReorderGrip({
     required this.axis,
     required this.color,
+    required this.tooltipAnchor,
     this.onReorderByDelta,
   });
 
+  final Alignment tooltipAnchor;
   final Axis axis;
   final Color color;
   final ValueChanged<int>? onReorderByDelta;
@@ -5819,6 +5843,7 @@ class _TableReorderGripState extends State<_TableReorderGrip> {
     final isRow = widget.axis == Axis.vertical;
     return BlockEditorTooltip(
       message: isRow ? 'Drag to reorder row' : 'Drag to reorder column',
+      anchorAlignment: widget.tooltipAnchor,
       waitDuration: const Duration(milliseconds: 500),
       preferBelow: false,
       child: MouseRegion(
@@ -5847,11 +5872,9 @@ class _TableReorderGripState extends State<_TableReorderGrip> {
           onPanCancel: widget.onReorderByDelta == null
               ? null
               : () => _dragAccumulated = 0,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: isRow ? 0 : 2,
-              vertical: isRow ? 2 : 0,
-            ),
+          child: SizedBox(
+            height: isRow ? _TableInlineControls.gripExtent : null,
+            width: isRow ? null : _TableInlineControls.gripExtent,
             child: Icon(
               Icons.drag_indicator_rounded,
               size: 14,
@@ -5865,8 +5888,15 @@ class _TableReorderGripState extends State<_TableReorderGrip> {
 }
 
 class _TableInlineControls extends StatelessWidget {
+  static const buttonSize = 22.0;
+  static const padding = 2.0;
+  static const gripExtent = 18.0;
+  static const rowHeight = 2 * padding + gripExtent + 2 * buttonSize;
+  static const columnHeight = 2 * padding + buttonSize;
+
   const _TableInlineControls({
     required this.addTooltip,
+    this.tooltipAnchor = Alignment.topCenter,
     required this.deleteTooltip,
     required this.onAdd,
     required this.onDelete,
@@ -5879,6 +5909,7 @@ class _TableInlineControls extends StatelessWidget {
   });
 
   final Axis axis;
+  final Alignment tooltipAnchor;
   final String addTooltip;
   final String deleteTooltip;
   final VoidCallback? onAdd;
@@ -5903,6 +5934,7 @@ class _TableInlineControls extends StatelessWidget {
       // Notion-style grip: drag to reorder, click arrows for one-step moves.
       _TableReorderGrip(
         axis: axis,
+        tooltipAnchor: tooltipAnchor,
         onReorderByDelta: onReorderByDelta,
         color: editorTheme.mutedForeground.withValues(alpha: 0.72),
       ),
@@ -5947,11 +5979,13 @@ class _TableInlineControls extends StatelessWidget {
       ],
       _TableActionButton(
         tooltip: addTooltip,
+        tooltipAnchor: tooltipAnchor,
         icon: Icons.add_rounded,
         onPressed: onAdd,
       ),
       _TableActionButton(
         tooltip: deleteTooltip,
+        tooltipAnchor: tooltipAnchor,
         icon: Icons.remove_rounded,
         tone: _TableActionTone.destructive,
         onPressed: onDelete,
@@ -5983,7 +6017,7 @@ class _TableInlineControls extends StatelessWidget {
           ],
         ),
         child: Padding(
-          padding: const EdgeInsets.all(2),
+          padding: const EdgeInsets.all(padding),
           child: isRow
               ? Column(mainAxisSize: MainAxisSize.min, children: children)
               : Row(mainAxisSize: MainAxisSize.min, children: children),
@@ -6099,7 +6133,7 @@ class _TableAlignmentButton extends StatelessWidget {
                 color: background,
               ),
               child: SizedBox.square(
-                dimension: 22,
+                dimension: _TableInlineControls.buttonSize,
                 child: Icon(icon, size: 13, color: foreground),
               ),
             ),
@@ -6112,49 +6146,26 @@ class _TableAlignmentButton extends StatelessWidget {
 
 enum _TableActionTone { neutral, destructive }
 
-class _TableActionButton extends StatelessWidget {
+class _TableActionButton extends StatefulWidget {
   const _TableActionButton({
     required this.tooltip,
     required this.icon,
     required this.onPressed,
     this.tone = _TableActionTone.neutral,
+    this.tooltipAnchor = Alignment.topCenter,
   });
 
+  final Alignment tooltipAnchor;
   final String tooltip;
   final IconData icon;
   final VoidCallback? onPressed;
   final _TableActionTone tone;
 
   @override
-  Widget build(BuildContext context) {
-    return _TableActionButtonInner(
-      tooltip: tooltip,
-      icon: icon,
-      onPressed: onPressed,
-      tone: tone,
-    );
-  }
+  State<_TableActionButton> createState() => _TableActionButtonState();
 }
 
-class _TableActionButtonInner extends StatefulWidget {
-  const _TableActionButtonInner({
-    required this.tooltip,
-    required this.icon,
-    required this.onPressed,
-    required this.tone,
-  });
-
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback? onPressed;
-  final _TableActionTone tone;
-
-  @override
-  State<_TableActionButtonInner> createState() =>
-      _TableActionButtonInnerState();
-}
-
-class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
+class _TableActionButtonState extends State<_TableActionButton> {
   bool _hovered = false;
   bool _pressed = false;
 
@@ -6175,24 +6186,25 @@ class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final enabled = widget.onPressed != null;
-    final destructive = widget.tone == _TableActionTone.destructive;
+    // Merely passing over a cell should not signal a destructive action.
+    final destructive =
+        enabled &&
+        widget.tone == _TableActionTone.destructive &&
+        (_hovered || _pressed);
     final accent = destructive
-        ? const Color(0xFFDC2626)
+        ? editorTheme.destructive
         : editorTheme.mutedForeground;
     final foreground = enabled
         ? accent
         : editorTheme.mutedForeground.withValues(alpha: 0.32);
-    final fillAlpha = !enabled
-        ? 0.18
-        : _pressed
+    final fillAlpha = _pressed
         ? 0.18
         : _hovered
         ? 0.12
-        : destructive
-        ? 0.08
         : 0.0;
     return BlockEditorTooltip(
       message: widget.tooltip,
+      anchorAlignment: widget.tooltipAnchor,
       waitDuration: const Duration(milliseconds: 650),
       preferBelow: false,
       child: Semantics(
@@ -6218,17 +6230,15 @@ class _TableActionButtonInnerState extends State<_TableActionButtonInner> {
             child: DecoratedBox(
               decoration: BoxDecoration(
                 border: Border.all(
-                  color: destructive && enabled
+                  color: destructive
                       ? accent.withValues(alpha: 0.22)
                       : Colors.transparent,
                 ),
                 borderRadius: BorderRadius.circular(6),
-                color: destructive
-                    ? accent.withValues(alpha: fillAlpha)
-                    : editorTheme.muted.withValues(alpha: fillAlpha),
+                color: accent.withValues(alpha: fillAlpha),
               ),
               child: SizedBox.square(
-                dimension: 22,
+                dimension: _TableInlineControls.buttonSize,
                 child: Icon(widget.icon, size: 14, color: foreground),
               ),
             ),

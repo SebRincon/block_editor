@@ -2482,6 +2482,18 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     if (theme.fileLayout) {
       // Assign the gap once, to the following block. A nested list remains
       // part of its parent group even when its marker changes.
+      if (!widget.readOnly &&
+          (type == BlockTypes.table || previousType == BlockTypes.table)) {
+        // The overlay must fit between blocks even before the pointer enters.
+        // Reuse page insets at the document boundaries.
+        const gutter = TableWidget.controlGutter;
+        return EdgeInsets.only(
+          top: first ? math.max(0, gutter - theme.pagePadding.top) : gutter,
+          bottom: type == BlockTypes.table && nextType == null
+              ? math.max(0, gutter - theme.pagePadding.bottom)
+              : 0,
+        );
+      }
       if (first) return EdgeInsets.zero;
       final double gap;
       if (_isListType(type) && _isListType(previousType)) {

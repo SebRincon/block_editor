@@ -9,6 +9,10 @@ This document captures the current state of the `block_editor` work intended for
 
 ## 2026-12-18 · VT-114 file layout
 
+File tables paint a translucent neutral hover over the existing row. The editing cell keeps its own tinted fill and outline when the pointer moves. Embedded themes retain their row and column bands. Editable files leave one 32 px gap next to a table so controls can appear without displacing the grid. Read-only tables skip the controls and hover treatment.
+
+Use `BlockEditorTooltip` for document and host toolbar controls. The shadcn surface uses popover, popover foreground and border tokens, 12 px text and 8 × 5 px padding. The row controls use the right edge if the document has less than 34 px on the left and space on the right for both sets of buttons. Row labels open away from the grid. The Material fallback uses the ambient tooltip theme.
+
 File fences reserve the same caret inset for the editable paragraph and its syntax overlay. Keep the wrap regression test when upgrading Flutter. The file theme checks ordinary inline link contrast against the document background and blends toward the foreground when needed.
 
 Wrap the editor in a `MarkdownDocumentTheme` built with `MarkdownDocumentThemeData.file(context, density: density)` to opt in. Both densities use 16 px prose with 24 px leading. Compact keeps the 720 px column and Wide allows 1,248 px. Embeds can keep `defaults` or their inherited theme.

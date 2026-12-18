@@ -1,5 +1,7 @@
 # VT-114 Markdown file typography
 
+- [x] Keep hover distinct from cell focus, protect neighboring text and align the tooltip surface with the editor toolbar.
+
 - [x] Review wrapped selection and link contrast in the actual host color schemes.
 
 - [x] Separate standalone file layout from embedded document defaults.

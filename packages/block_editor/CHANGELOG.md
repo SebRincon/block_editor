@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Unreleased — 2026-12-18
 
+- Keep file table headers and borders visible under hover. Highlight just the pointed cell, keep the focus ring on the editing cell and leave space for table controls. Editor tooltips use the host popover colors.
+
 - Match soft wrapping between the syntax overlay and editable text, including the caret inset. Increase file link contrast on dark backgrounds when the theme accent is too dim.
 
 - Add an opt-in file layout with 16 px prose, shared list alignment, clearer quotes and tables, and full-width fences. Literal tabs advance to visual stops in highlighted and editable code without changing source offsets.

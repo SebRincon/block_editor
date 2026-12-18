@@ -1,0 +1,12 @@
+{"hunk_id":"hunk_001","file":"checkpoints.md","old_start":1,"old_lines":5,"new_start":1,"new_lines":19,"patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_002","file":"docs/markdown-wysiwyg-integration.md","old_start":9,"old_lines":6,"new_start":9,"new_lines":8,"symbol":"This document captures the current state of the `block_editor` work intended for","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_003","file":"packages/block_editor/CHANGELOG.md","old_start":9,"old_lines":6,"new_start":9,"new_lines":8,"symbol":"This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_004","file":"packages/block_editor/lib/src/plugins/built_in/code_block.dart","old_start":208,"old_lines":6,"new_start":208,"new_lines":11,"symbol":"class _CodeBlockWidget extends StatefulWidget {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_005","file":"packages/block_editor/lib/src/plugins/built_in/code_block.dart","old_start":601,"old_lines":18,"new_start":606,"new_lines":27,"symbol":"class _CodeBlockWidgetState extends State<_CodeBlockWidget> {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_006","file":"packages/block_editor/lib/src/theme/markdown_document_theme.dart","old_start":438,"old_lines":6,"new_start":438,"new_lines":15,"symbol":"final class MarkdownDocumentThemeData {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_007","file":"packages/block_editor/lib/src/theme/markdown_document_theme.dart","old_start":466,"old_lines":6,"new_start":475,"new_lines":7,"symbol":"final class MarkdownDocumentThemeData {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_008","file":"packages/block_editor/test/plugins/code_tab_stops_test.dart","old_start":1,"old_lines":6,"new_start":1,"new_lines":7,"patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_009","file":"packages/block_editor/test/plugins/code_tab_stops_test.dart","old_start":44,"old_lines":7,"new_start":45,"new_lines":7,"symbol":"void main() {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_010","file":"packages/block_editor/test/plugins/code_tab_stops_test.dart","old_start":71,"old_lines":7,"new_start":72,"new_lines":9,"symbol":"void main() {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_011","file":"packages/block_editor/test/plugins/code_tab_stops_test.dart","old_start":96,"old_lines":6,"new_start":99,"new_lines":21,"symbol":"void main() {","patch_ref":"patches/full.patch"}
+{"hunk_id":"hunk_012","file":"plan.md","old_start":1,"old_lines":5,"new_start":1,"new_lines":7,"patch_ref":"patches/full.patch"}

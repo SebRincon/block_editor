@@ -1,0 +1,194 @@
+diff --git a/checkpoints.md b/checkpoints.md
+index 24cc157..105eb64 100644
+--- a/checkpoints.md
++++ b/checkpoints.md
+@@ -1,5 +1,19 @@
+ # VT-114 checkpoints
+ 
++## 2026-12-18 · Visual regression review
++
++### Scope
++
++Exercise wrapping at fractional font advances and check inline link contrast in the host themes. The initial sample had short lines and did not expose a wrap at the caret margin.
++
++### Measured result
++
++On Flutter 3.41.6 the syntax overlay could fit an extra glyph. Matching the editor's 2 px cursor plus 1 px gap reduced cases with selection drift from 31 of 84 to zero. The host dark link contrast changed from 3.88 to 4.96 against the page. Light stayed at 5.39.
++
++### Verification
++
++All 921 package tests passed with a six-glyph wrap boundary in the narrow fence test. Package analysis was clean. The host replay passed ten image comparisons and 84 wrap checks. The old selection and dark link images failed the comparison as expected.
++
+ ## 2026-12-18 · File typography
+ 
+ ### Scope
+diff --git a/docs/markdown-wysiwyg-integration.md b/docs/markdown-wysiwyg-integration.md
+index 95732ca..a673010 100644
+--- a/docs/markdown-wysiwyg-integration.md
++++ b/docs/markdown-wysiwyg-integration.md
+@@ -9,6 +9,8 @@ This document captures the current state of the `block_editor` work intended for
+ 
+ ## 2026-12-18 · VT-114 file layout
+ 
++File fences reserve the same caret inset for the editable paragraph and its syntax overlay. Keep the wrap regression test when upgrading Flutter. The file theme checks ordinary inline link contrast against the document background and blends toward the foreground when needed.
++
+ Wrap the editor in a `MarkdownDocumentTheme` built with `MarkdownDocumentThemeData.file(context, density: density)` to opt in. Both densities use 16 px prose with 24 px leading. Compact keeps the 720 px column and Wide allows 1,248 px. Embeds can keep `defaults` or their inherited theme.
+ 
+ One leading gap separates adjacent blocks. Each list depth adds 26 px. Bullets, ordinals and tasks share a 26 px marker column. Quotes use upright text. Code fences fill the available width and reserve a separate row for the controls when the first line needs it.
+diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
+index 42535e8..ff21577 100644
+--- a/packages/block_editor/CHANGELOG.md
++++ b/packages/block_editor/CHANGELOG.md
+@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+ 
+ ## Unreleased — 2026-12-18
+ 
++- Match soft wrapping between the syntax overlay and editable text, including the caret inset. Increase file link contrast on dark backgrounds when the theme accent is too dim.
++
+ - Add an opt-in file layout with 16 px prose, shared list alignment, clearer quotes and tables, and full-width fences. Literal tabs advance to visual stops in highlighted and editable code without changing source offsets.
+ 
+ ## Unreleased — 2026-12-16
+diff --git a/packages/block_editor/lib/src/plugins/built_in/code_block.dart b/packages/block_editor/lib/src/plugins/built_in/code_block.dart
+index 7ab44d7..666b470 100644
+--- a/packages/block_editor/lib/src/plugins/built_in/code_block.dart
++++ b/packages/block_editor/lib/src/plugins/built_in/code_block.dart
+@@ -208,6 +208,11 @@ class _CodeBlockWidget extends StatefulWidget {
+   State<_CodeBlockWidget> createState() => _CodeBlockWidgetState();
+ }
+ 
++// RenderEditable reserves the cursor width and a one-pixel gap when
++// breaking lines. The separate syntax layer must wrap at the same column.
++const _fenceCursorWidth = 2.0;
++const _fenceCaretMargin = _fenceCursorWidth + 1.0;
++
+ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+   late final FenceEditingController _controller;
+   late final FocusNode _focusNode;
+@@ -601,18 +606,27 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+                                                               DocumentTypographyLadder
+                                                                   .comfortable
+                                                                   .monoHeight),
+-                                                cursorWidth: 2,
++                                                cursorWidth: _fenceCursorWidth,
+                                                 decoration:
+                                                     _embeddedCodeInputDecoration(),
+                                                 onChanged: _handleChanged,
+                                               ),
+                                             ),
+                                             IgnorePointer(
+-                                              child: Text.rich(
+-                                                highlightedCode,
+-                                                textHeightBehavior:
+-                                                    metrics.textHeightBehavior,
+-                                                strutStyle: metrics.strutStyle,
++                                              child: Padding(
++                                                padding:
++                                                    EdgeInsetsDirectional.only(
++                                                      end: file
++                                                          ? _fenceCaretMargin
++                                                          : 0,
++                                                    ),
++                                                child: Text.rich(
++                                                  highlightedCode,
++                                                  textHeightBehavior: metrics
++                                                      .textHeightBehavior,
++                                                  strutStyle:
++                                                      metrics.strutStyle,
++                                                ),
+                                               ),
+                                             ),
+                                           ],
+diff --git a/packages/block_editor/lib/src/theme/markdown_document_theme.dart b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
+index 90a042d..6123410 100644
+--- a/packages/block_editor/lib/src/theme/markdown_document_theme.dart
++++ b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
+@@ -438,6 +438,15 @@ final class MarkdownDocumentThemeData {
+       color: body.color,
+       backgroundColor: tone(0.075),
+     );
++    // A theme's primary button fill can be too dark for inline text.
++    // Preserve its hue and move toward the document foreground only as needed.
++    final surfaceLuminance = editor.background.computeLuminance() + 0.05;
++    var link = base.linkColor;
++    for (var step = 1; step <= 8; step++) {
++      final ratio = (link.computeLuminance() + 0.05) / surfaceLuminance;
++      if (ratio >= 4.5 || ratio <= 1 / 4.5) break;
++      link = material.Color.lerp(base.linkColor, foreground, step / 8)!;
++    }
+     final cell = body.copyWith(fontSize: 15, height: 22 / 15);
+     return base.copyWith(
+       fileLayout: true,
+@@ -466,6 +475,7 @@ final class MarkdownDocumentThemeData {
+       todoMarkerVerticalOffset: 0,
+       quoteStyle: body.copyWith(color: tone(0.74)),
+       quoteBorder: tone(0.27),
++      linkColor: link,
+       tableBorder: tone(0.15),
+       tableHeaderBackground: tone(0.045),
+       tableCellStyle: cell,
+diff --git a/packages/block_editor/test/plugins/code_tab_stops_test.dart b/packages/block_editor/test/plugins/code_tab_stops_test.dart
+index 0383d48..d127295 100644
+--- a/packages/block_editor/test/plugins/code_tab_stops_test.dart
++++ b/packages/block_editor/test/plugins/code_tab_stops_test.dart
+@@ -1,6 +1,7 @@
+ import 'package:block_editor/block_editor.dart';
+ import 'package:block_editor/src/plugins/built_in/code_tab_stops.dart';
+ import 'package:flutter/material.dart';
++import 'package:flutter/rendering.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ 
+ Iterable<TextSpan> _tabs(TextSpan span) sync* {
+@@ -44,7 +45,7 @@ void main() {
+ 
+   for (final readOnly in [true, false]) {
+     testWidgets('file fence fits narrow pane, readOnly $readOnly', (t) async {
+-      const code = 'a\tb\nc\td';
++      const code = 'a\tb\nc\td\n1234567890';
+       final controller = BlockController(
+         document: BlockDocument([
+           BlockNode(
+@@ -71,7 +72,9 @@ void main() {
+                 return MarkdownDocumentTheme(
+                   data: theme.copyWith(),
+                   child: SizedBox(
+-                    width: 112,
++                    // Six 14 px test glyphs would fit in the padded
++                    // area, but the caret must also fit on the line.
++                    width: 116,
+                     child: BlockEditorWidget(
+                       controller: controller,
+                       padding: EdgeInsets.zero,
+@@ -96,6 +99,21 @@ void main() {
+       );
+       expect(rendered.toPlainText(), code);
+       expect(_tabs(rendered).map((t) => t.style!.letterSpacing), [14, 14]);
++      if (!readOnly) {
++        final ink = t.allRenderObjects.whereType<RenderParagraph>().firstWhere(
++          (p) => p.hasSize && p.text.toPlainText() == code,
++        );
++        final field = t.allRenderObjects.whereType<RenderEditable>().single;
++        final index = code.indexOf('6');
++        final glyph = ink
++            .getBoxesForSelection(
++              TextSelection(baseOffset: index, extentOffset: index + 1),
++            )
++            .first;
++        final caret = field.getLocalRectForCaret(TextPosition(offset: index));
++        expect(glyph.left, closeTo(caret.left, 1));
++        expect(caret.center.dy, inInclusiveRange(glyph.top, glyph.bottom));
++      }
+       expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
+     });
+   }
+diff --git a/plan.md b/plan.md
+index 88ef023..2e44e10 100644
+--- a/plan.md
++++ b/plan.md
+@@ -1,5 +1,7 @@
+ # VT-114 Markdown file typography
+ 
++- [x] Review wrapped selection and link contrast in the actual host color schemes.
++
+ - [x] Separate standalone file layout from embedded document defaults.
+ - [x] Align lists, space adjacent blocks and tune table, quote and fence surfaces.
+ - [x] Share tab advances across syntax, editing and read-only selection.

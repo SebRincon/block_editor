@@ -7,6 +7,22 @@ This document captures the current state of the `block_editor` work intended for
 - The user can toggle between block editing and raw Markdown editing in the host editor.
 - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
 
+## 2026-12-18 · VT-114 slash commands
+
+The destination popup shares the list’s preferred width of 312 logical pixels and shrinks with the pane. Choose **+ Alt text**, **+ Link text** or **+ Display name** to reveal and focus the optional field. Editing a card shows both fields immediately. The folder button sits inside the address field when the host provides a picker.
+
+The unrestricted menu collects a destination and an optional label before inserting Link, Image, File, Video or YouTube. Cancel preserves the query. Confirmation inserts the reference and a typing line in one transaction. A table listens to the existing focus request and activates its first body cell.
+
+Pass `BlockReferenceActions` to the editor for platform selection and opening. The picker returns an encoded Markdown target or null. Opening returns a success flag. Supply an `ImageBlockConfig` builder for local preview. File hosts can use the pencil to change the label or target after reopening. Hosts with a slash allowlist retain their existing attachment handling.
+
+An image uses standard Markdown. A typed card uses a normal link followed by a hidden comment, for example `[Field notes](notes.md) <!-- vten:file -->`. The other supported markers are `link`, `video` and `youtube`. Only explicit markers on a standalone line restore cards. Unmarked links remain inline, including standalone links. Removing the marker keeps a portable link. A YouTube ID becomes a watch URL. Fields containing unsafe schemes never create a card.
+
+The editor keeps keyboard focus while the menu is open. It measures the slash glyph after layout and fits the menu inside the intersection of the editor and its overlay. The near edge stays attached as the result list shrinks. Passing a block key still supports menu hosts without a glyph measurement.
+
+Common commands lead the list. Plugin descriptions supply search aliases and custom types retain their configured groups and icons. Filtered results group insertions above actions. Use Enter or Tab to accept the selection. Escape leaves the query in the text. A restricted host with `allowedBlockTypes` gets only matching insertions, with syntax hints and actions hidden.
+
+Use the existing `BlockEditorPopupSurface` with `elevated` for this overlay. Other popups keep the previous styling.
+
 ## 2026-12-18 · VT-114 file layout
 
 Dragging a row or column grip previews the actual cell text and shifts neighbors at their measured midpoints. The header stays above body rows. A column carries its header, alignment and all its cells. The editor keeps the original document until release, when a changed destination produces one move event. Escape, pointer cancellation and returning to the original slot discard the preview. Custom widths and heights move with their cells in the editor. Markdown pipe syntax does not store these dimensions.

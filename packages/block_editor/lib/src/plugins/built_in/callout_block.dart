@@ -367,7 +367,7 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
     );
 
     return contentWidthBlockSurface(
-      preferredWidth: preferred,
+      preferredWidth: markdownTheme.fileLayout ? double.infinity : preferred,
       minWidth: 160,
       child: Container(
         padding: markdownTheme.scaleSurfaceInsets(
@@ -408,7 +408,14 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
                               child: TextField(
                                 controller: _titleController,
                                 focusNode: _titleFocusNode,
-                                maxLines: 1,
+                                maxLines: null,
+                                minLines: 1,
+                                keyboardType: TextInputType.text,
+                                textInputAction: TextInputAction.done,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter
+                                      .singleLineFormatter,
+                                ],
                                 style: markdownTheme.calloutTitleStyle,
                                 cursorColor: editorTheme.cursor,
                                 decoration: _calloutTitleDecoration(),

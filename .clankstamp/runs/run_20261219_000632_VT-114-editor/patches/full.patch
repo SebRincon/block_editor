@@ -1,0 +1,2722 @@
+diff --git a/checkpoints.md b/checkpoints.md
+index 1804f30..5c85689 100644
+--- a/checkpoints.md
++++ b/checkpoints.md
+@@ -1,5 +1,19 @@
+ # VT-114 checkpoints
+ 
++## 2026-12-18 · Markdown editor controls and block presentation
++
++### Scope
++
++CodeForge opts into Markdown-only controls. A file toolbar offers bold, italic, strike, inline code, highlight and inline links. The overflow menu exposes remaining tools in narrow panes. Rich-text clients retain underline, color and alignment. Default color clears the attribute. The inline form owns its text controller until unmount, follows the selection and returns focus to the document. Unique heading fragments replace ephemeral paragraph IDs in the file menu. The block menu scrolls and uses a Back row where submenus cannot fit.
++
++### Measured result
++
++A 280 px pane keeps the grip in the page inset and table controls inside the split. At 320 and 383 px tall the action menu opens without an invalid clamp. An empty diagram has one message. A one-line formula in the narrow Mac window occupied about 140 px while editing, down from 388 px. Callouts span the column and titles wrap without introducing extra Markdown lines.
++
++### Verification
++
++952 package tests passed and package analysis was clean. Coverage includes foreground and background reset across undo and redo, ambiguous and multilingual headings, narrow conversion menus and the updated diagram baseline. The host visual suite measures table bounds and tests Apply, Cancel, Enter and Escape at 280 and 520 px. See the desktop VT-114 review in specs/108-markdown-block-editor for macOS window captures.
++
+ ## 2026-12-18 · Compact destination popup
+ 
+ ### Scope
+diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
+index 569bb0b..3317eb1 100644
+--- a/packages/block_editor/CHANGELOG.md
++++ b/packages/block_editor/CHANGELOG.md
+@@ -9,6 +9,9 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+ 
+ ## Unreleased — 2026-12-18
+ 
++- Show only formatting that a Markdown file can save. Open inline links beside the selection. Use a More menu and compact block grips in narrow panes. Clear a color back to the inherited style in rich text.
++- Keep table controls inside the document and show horizontal overflow. Wrap warning titles and formula errors, align the contents list, improve diagram contrast and preserve file paths when opening fails.
++
+ - Keep the address popup the width of the slash menu. Browse inside the field and expand the optional text only when needed.
+ 
+ - Ask for a destination before inserting a link, image, file, video or YouTube block. Keep the URL and label editable across Markdown reloads. Send the first keystrokes after `/table` to the first body cell.
+diff --git a/packages/block_editor/lib/src/markdown/block_markdown_codec.dart b/packages/block_editor/lib/src/markdown/block_markdown_codec.dart
+index b5a58bc..2f53c9c 100644
+--- a/packages/block_editor/lib/src/markdown/block_markdown_codec.dart
++++ b/packages/block_editor/lib/src/markdown/block_markdown_codec.dart
+@@ -1014,7 +1014,7 @@ abstract final class BlockMarkdownCodec {
+       if (level == 0 || level > maxLevel) continue;
+       final title = candidate.delta?.plainText.trim() ?? '';
+       if (title.isEmpty) continue;
+-      final slug = _slugifyHeading(title);
++      final slug = headingSlug(title);
+       buffer
+         ..writeln()
+         ..write('${'  ' * (level - 1)}- [$title](#$slug)');
+@@ -1022,11 +1022,13 @@ abstract final class BlockMarkdownCodec {
+     return buffer.toString();
+   }
+ 
+-  static String _slugifyHeading(String text) {
++  /// Portable heading fragment. Duplicate headings require disambiguation
++  /// before a caller offers the user a permanent link.
++  static String headingSlug(String text) {
+     final slug = text
+         .trim()
+         .toLowerCase()
+-        .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
++        .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}_\s-]', unicode: true), '')
+         .replaceAll(RegExp(r'\s+'), '-')
+         .replaceAll(RegExp(r'-+'), '-')
+         .replaceAll(RegExp(r'^-|-$'), '');
+diff --git a/packages/block_editor/lib/src/model/text_delta.dart b/packages/block_editor/lib/src/model/text_delta.dart
+index b67b22d..7ecd869 100644
+--- a/packages/block_editor/lib/src/model/text_delta.dart
++++ b/packages/block_editor/lib/src/model/text_delta.dart
+@@ -125,12 +125,16 @@ final class TextDelta {
+               highlight: attributes.highlight != null
+                   ? (allHighlight ? null : true)
+                   : a.highlight,
+-              link: attributes.link ?? a.link,
++              link: attributes.link == '' ? null : attributes.link ?? a.link,
+               wikiLink: attributes.wikiLink ?? a.wikiLink,
+               embed: attributes.embed ?? a.embed,
+               footnote: attributes.footnote ?? a.footnote,
+-              color: attributes.color ?? a.color,
+-              backgroundColor: attributes.backgroundColor ?? a.backgroundColor,
++              color: attributes.color == ''
++                  ? null
++                  : attributes.color ?? a.color,
++              backgroundColor: attributes.backgroundColor == ''
++                  ? null
++                  : attributes.backgroundColor ?? a.backgroundColor,
+             ),
+           ),
+         );
+diff --git a/packages/block_editor/lib/src/plugins/built_in/callout_block.dart b/packages/block_editor/lib/src/plugins/built_in/callout_block.dart
+index bc65fb5..58ec2eb 100644
+--- a/packages/block_editor/lib/src/plugins/built_in/callout_block.dart
++++ b/packages/block_editor/lib/src/plugins/built_in/callout_block.dart
+@@ -367,7 +367,7 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
+     );
+ 
+     return contentWidthBlockSurface(
+-      preferredWidth: preferred,
++      preferredWidth: markdownTheme.fileLayout ? double.infinity : preferred,
+       minWidth: 160,
+       child: Container(
+         padding: markdownTheme.scaleSurfaceInsets(
+@@ -408,7 +408,14 @@ class _CalloutBlockWidgetState extends State<_CalloutBlockWidget> {
+                               child: TextField(
+                                 controller: _titleController,
+                                 focusNode: _titleFocusNode,
+-                                maxLines: 1,
++                                maxLines: null,
++                                minLines: 1,
++                                keyboardType: TextInputType.text,
++                                textInputAction: TextInputAction.done,
++                                inputFormatters: [
++                                  FilteringTextInputFormatter
++                                      .singleLineFormatter,
++                                ],
+                                 style: markdownTheme.calloutTitleStyle,
+                                 cursorColor: editorTheme.cursor,
+                                 decoration: _calloutTitleDecoration(),
+diff --git a/packages/block_editor/lib/src/plugins/built_in/code_block.dart b/packages/block_editor/lib/src/plugins/built_in/code_block.dart
+index 666b470..b42731e 100644
+--- a/packages/block_editor/lib/src/plugins/built_in/code_block.dart
++++ b/packages/block_editor/lib/src/plugins/built_in/code_block.dart
+@@ -497,6 +497,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+             !file ||
+             contentNeed + (showChip ? languageChipWidth : 0) + 36 > width;
+         final showChrome = _hovering || _focusNode.hasFocus || _copiedFlash;
++        final showHeader =
++            showChrome || (file && showChip && _language.isNotEmpty);
+         return MouseRegion(
+           onEnter: (_) => setState(() => _hovering = true),
+           onExit: (_) => setState(() => _hovering = false),
+@@ -637,25 +639,43 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
+                           ),
+                         ],
+                       ),
++                      if (file &&
++                          _code.isEmpty &&
++                          !_focusNode.hasFocus &&
++                          !readOnly)
++                        IgnorePointer(
++                          child: Text(
++                            'Type code',
++                            style: textStyle.copyWith(
++                              color: markdownTheme.codeBlockMutedForeground,
++                            ),
++                          ),
++                        ),
+                       Positioned(
+                         top: 0,
+                         right: 0,
+                         child: AnimatedOpacity(
+-                          opacity: showChrome ? 1 : 0,
++                          opacity: showHeader ? 1 : 0,
+                           duration: const Duration(milliseconds: 120),
+                           child: IgnorePointer(
+-                            ignoring: !showChrome,
++                            ignoring: !showHeader,
+                             child: Row(
+                               mainAxisSize: MainAxisSize.min,
+                               children: [
+-                                _CodeFenceChromeButton(
+-                                  tooltip: _copiedFlash ? 'Copied' : 'Copy',
+-                                  icon: _copiedFlash
+-                                      ? Icons.check
+-                                      : Icons.copy_outlined,
+-                                  onTap: _copyCode,
+-                                  editorTheme: editorTheme,
+-                                  markdownTheme: markdownTheme,
++                                Visibility(
++                                  visible: showChrome,
++                                  maintainState: true,
++                                  maintainAnimation: true,
++                                  maintainSize: true,
++                                  child: _CodeFenceChromeButton(
++                                    tooltip: _copiedFlash ? 'Copied' : 'Copy',
++                                    icon: _copiedFlash
++                                        ? Icons.check
++                                        : Icons.copy_outlined,
++                                    onTap: _copyCode,
++                                    editorTheme: editorTheme,
++                                    markdownTheme: markdownTheme,
++                                  ),
+                                 ),
+                                 if (showChip) ...[
+                                   SizedBox(
+diff --git a/packages/block_editor/lib/src/rendering/block_action_menu.dart b/packages/block_editor/lib/src/rendering/block_action_menu.dart
+index a21cf86..c677789 100644
+--- a/packages/block_editor/lib/src/rendering/block_action_menu.dart
++++ b/packages/block_editor/lib/src/rendering/block_action_menu.dart
+@@ -1,6 +1,7 @@
+ library;
+ 
+ import 'dart:async';
++import 'dart:math' as math;
+ 
+ import 'package:flutter/material.dart';
+ import 'package:block_editor/block_editor.dart';
+@@ -25,6 +26,8 @@ class BlockActionMenu extends StatefulWidget {
+     required this.blockId,
+     required this.globalPosition,
+     required this.onDismiss,
++    this.markdownOnly = false,
++    this.editorKey,
+   });
+ 
+   /// The controller used to perform block operations.
+@@ -38,6 +41,8 @@ class BlockActionMenu extends StatefulWidget {
+ 
+   /// Called when the menu should be dismissed.
+   final VoidCallback onDismiss;
++  final bool markdownOnly;
++  final GlobalKey? editorKey;
+ 
+   @override
+   State<BlockActionMenu> createState() => _BlockActionMenuState();
+@@ -67,19 +72,6 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
+     super.dispose();
+   }
+ 
+-  Offset _clampedPosition(
+-    BuildContext context,
+-    Offset raw,
+-    double menuWidth,
+-    double menuHeight,
+-  ) {
+-    final screen = MediaQuery.of(context).size;
+-    return Offset(
+-      raw.dx.clamp(8.0, screen.width - menuWidth - 8.0),
+-      raw.dy.clamp(8.0, screen.height - menuHeight - 8.0),
+-    );
+-  }
+-
+   void _selectNode(BlockNode node) {
+     final length = node.delta?.plainText.length ?? 0;
+     widget.controller.updateSelection(
+@@ -122,23 +114,26 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
+       return;
+     }
+     final fragment = _blockLinkFragment(node);
++    if (fragment == null) return;
+     unawaited(Clipboard.setData(ClipboardData(text: '#$fragment')));
+     widget.onDismiss();
+   }
+ 
+-  String _blockLinkFragment(BlockNode node) {
+-    if (node.type.startsWith('heading')) {
+-      final text = (node.delta?.plainText ?? '').trim().toLowerCase();
+-      if (text.isNotEmpty) {
+-        final slug = text
+-            .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
+-            .replaceAll(RegExp(r'\s+'), '-')
+-            .replaceAll(RegExp(r'-+'), '-')
+-            .replaceAll(RegExp(r'^-|-$'), '');
+-        if (slug.isNotEmpty) return slug;
++  String? _blockLinkFragment(BlockNode node) {
++    if (TocBlockWidget.isHeadingType(node.type)) {
++      final title = node.delta?.plainText.trim() ?? '';
++      final slug = TocBlockWidget.slugify(title);
++      if (title.isNotEmpty &&
++          (!widget.markdownOnly ||
++              TocBlockWidget.uniqueHeading(
++                    widget.controller.document,
++                    slug,
++                  )?.id ==
++                  node.id)) {
++        return slug;
+       }
+     }
+-    return 'block-${node.id}';
++    return widget.markdownOnly ? null : 'block-${node.id}';
+   }
+ 
+   void _delete() {
+@@ -220,15 +215,27 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    const mainMenuHeight = 9 * 40.0 + 8.0;
+     final editorTheme = BlockEditorThemeData.fromContext(context);
+-    final pos = _clampedPosition(
+-      context,
+-      widget.globalPosition,
+-      _menuWidth,
+-      mainMenuHeight,
++    final pane = widget.editorKey?.currentContext?.findRenderObject();
++    final screen = Offset.zero & MediaQuery.sizeOf(context);
++    final area =
++        (pane is RenderBox && pane.hasSize
++                ? screen.intersect(pane.localToGlobal(Offset.zero) & pane.size)
++                : screen)
++            .deflate(8);
++    if (area.isEmpty) return const SizedBox.shrink();
++    final width = math.min(_menuWidth, area.width);
++    final height = math.min(widget.markdownOnly ? 360.0 : 480.0, area.height);
++    final anchor = widget.globalPosition;
++    final pos = Offset(
++      anchor.dx.clamp(area.left, math.max(area.left, area.right - width)),
++      anchor.dy.clamp(area.top, math.max(area.top, area.bottom - height)),
+     );
+-
++    final subWidth = _showAlign ? _alignWidth : _turnIntoWidth;
++    final leftFits = pos.dx - 4 - subWidth >= area.left;
++    final rightFits = pos.dx + width + 4 + subWidth <= area.right;
++    final compact = !leftFits && !rightFits;
++    final subLeft = rightFits ? pos.dx + width + 4 : pos.dx - subWidth - 4;
+     final blocks = widget.controller.siblingsOf(widget.blockId);
+     final index = blocks.indexWhere((b) => b.id == widget.blockId);
+     final canMoveUp = index > 0;
+@@ -250,117 +257,138 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
+         Positioned(
+           left: pos.dx,
+           top: pos.dy,
+-          width: _menuWidth,
++          width: width,
+           child: Focus(
+             focusNode: _focusNode,
+             onKeyEvent: _handleKey,
+-            child: BlockEditorPopupSurface(
+-              padding: const EdgeInsets.symmetric(vertical: 4),
+-              child: Column(
+-                mainAxisSize: MainAxisSize.min,
+-                children: [
+-                  _ActionItem(
+-                    icon: Icons.select_all,
+-                    label: 'Select block',
+-                    onTap: _selectBlock,
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.content_copy,
+-                    label: 'Copy Markdown',
+-                    onTap: _copyMarkdown,
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.link,
+-                    label: 'Copy link to block',
+-                    onTap: _copyLinkToBlock,
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.delete_outline,
+-                    label: 'Delete block',
+-                    isDestructive: true,
+-                    onTap: _delete,
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.copy_outlined,
+-                    label: 'Duplicate block',
+-                    onTap: _duplicate,
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.transform_outlined,
+-                    label: 'Turn into',
+-                    trailing: Icon(
+-                      Icons.chevron_right,
+-                      size: 16,
+-                      color: editorTheme.mutedForeground,
+-                    ),
+-                    onTap: () => setState(() {
+-                      _showAlign = false;
+-                      _showTurnInto = !_showTurnInto;
+-                    }),
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.format_align_left,
+-                    label: 'Align',
+-                    enabled: canAlign,
+-                    trailing: Icon(
+-                      Icons.chevron_right,
+-                      size: 16,
+-                      color: editorTheme.mutedForeground,
+-                    ),
+-                    onTap: canAlign
+-                        ? () => setState(() {
++            child: ConstrainedBox(
++              constraints: BoxConstraints(maxHeight: height),
++              child: BlockEditorPopupSurface(
++                padding: const EdgeInsets.symmetric(vertical: 4),
++                child: SingleChildScrollView(
++                  key: ValueKey((
++                    _showTurnInto && compact,
++                    _showAlign && compact,
++                  )),
++                  child: Column(
++                    mainAxisSize: MainAxisSize.min,
++                    children: [
++                      if (compact && (_showTurnInto || _showAlign)) ...[
++                        _ActionItem(
++                          icon: Icons.chevron_left,
++                          label: 'Back',
++                          onTap: () => setState(() {
++                            _showAlign = false;
+                             _showTurnInto = false;
+-                            _showAlign = !_showAlign;
+-                          })
+-                        : null,
++                          }),
++                        ),
++                        if (_showTurnInto) ..._buildTurnIntoItems(),
++                        if (_showAlign)
++                          _AlignSubmenu(
++                            activeAlignment: activeAlignment,
++                            onSelect: _alignBlock,
++                          ),
++                      ] else ...[
++                        _ActionItem(
++                          icon: Icons.select_all,
++                          label: 'Select block',
++                          onTap: _selectBlock,
++                        ),
++                        _ActionItem(
++                          icon: Icons.content_copy,
++                          label: 'Copy Markdown',
++                          onTap: _copyMarkdown,
++                        ),
++                        if (activeNode != null &&
++                            _blockLinkFragment(activeNode) != null)
++                          _ActionItem(
++                            icon: Icons.link,
++                            label: 'Copy link to block',
++                            onTap: _copyLinkToBlock,
++                          ),
++                        _ActionItem(
++                          icon: Icons.copy_outlined,
++                          label: 'Duplicate block',
++                          onTap: _duplicate,
++                        ),
++                        _ActionItem(
++                          icon: Icons.transform_outlined,
++                          label: 'Turn into',
++                          trailing: Icon(
++                            Icons.chevron_right,
++                            size: 16,
++                            color: editorTheme.mutedForeground,
++                          ),
++                          onTap: () => setState(() {
++                            _showAlign = false;
++                            _showTurnInto = !_showTurnInto;
++                          }),
++                        ),
++                        if (!widget.markdownOnly)
++                          _ActionItem(
++                            icon: Icons.format_align_left,
++                            label: 'Align',
++                            enabled: canAlign,
++                            trailing: Icon(
++                              Icons.chevron_right,
++                              size: 16,
++                              color: editorTheme.mutedForeground,
++                            ),
++                            onTap: canAlign
++                                ? () => setState(() {
++                                    _showTurnInto = false;
++                                    _showAlign = !_showAlign;
++                                  })
++                                : null,
++                          ),
++                        _ActionItem(
++                          icon: Icons.arrow_upward,
++                          label: 'Move up',
++                          enabled: canMoveUp,
++                          onTap: canMoveUp ? _moveUp : null,
++                        ),
++                        _ActionItem(
++                          icon: Icons.arrow_downward,
++                          label: 'Move down',
++                          enabled: canMoveDown,
++                          onTap: canMoveDown ? _moveDown : null,
++                        ),
++                        Divider(height: 9, color: editorTheme.border),
++                        _ActionItem(
++                          icon: Icons.delete_outline,
++                          label: 'Delete block',
++                          isDestructive: true,
++                          onTap: _delete,
++                        ),
++                      ],
++                    ],
+                   ),
+-                  _ActionItem(
+-                    icon: Icons.arrow_upward,
+-                    label: 'Move up',
+-                    enabled: canMoveUp,
+-                    onTap: canMoveUp ? _moveUp : null,
+-                  ),
+-                  _ActionItem(
+-                    icon: Icons.arrow_downward,
+-                    label: 'Move down',
+-                    enabled: canMoveDown,
+-                    onTap: canMoveDown ? _moveDown : null,
+-                  ),
+-                ],
+-              ),
+-            ),
+-          ),
+-        ),
+-        if (_showTurnInto)
+-          Positioned(
+-            left: (pos.dx + _menuWidth + 4.0).clamp(
+-              8.0,
+-              MediaQuery.of(context).size.width - _turnIntoWidth - 8.0,
+-            ),
+-            top: pos.dy,
+-            width: _turnIntoWidth,
+-            child: BlockEditorPopupSurface(
+-              child: ConstrainedBox(
+-                constraints: const BoxConstraints(maxHeight: 300),
+-                child: ListView(
+-                  shrinkWrap: true,
+-                  padding: const EdgeInsets.symmetric(vertical: 4),
+-                  children: _buildTurnIntoItems(),
+                 ),
+               ),
+             ),
+           ),
+-        if (_showAlign)
++        ),
++        if (!compact && (_showTurnInto || _showAlign))
+           Positioned(
+-            left: (pos.dx + _menuWidth + 4.0).clamp(
+-              8.0,
+-              MediaQuery.of(context).size.width - _alignWidth - 8.0,
+-            ),
++            left: subLeft,
+             top: pos.dy,
+-            width: _alignWidth,
+-            child: _AlignSubmenu(
+-              activeAlignment: activeAlignment,
+-              onSelect: _alignBlock,
++            width: subWidth,
++            child: ConstrainedBox(
++              constraints: BoxConstraints(maxHeight: math.min(height, 300)),
++              child: _showTurnInto
++                  ? BlockEditorPopupSurface(
++                      child: ListView(
++                        shrinkWrap: true,
++                        padding: const EdgeInsets.symmetric(vertical: 4),
++                        children: _buildTurnIntoItems(),
++                      ),
++                    )
++                  : SingleChildScrollView(
++                      child: _AlignSubmenu(
++                        activeAlignment: activeAlignment,
++                        onSelect: _alignBlock,
++                      ),
++                    ),
+             ),
+           ),
+       ],
+@@ -380,7 +408,7 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
+       }
+       items.add(
+         _ActionItem(
+-          icon: Icons.transform_outlined,
++          icon: blockCommandIcons[target.type] ?? Icons.transform_outlined,
+           label: target.label,
+           onTap: () => _turnInto(target.type),
+         ),
+diff --git a/packages/block_editor/lib/src/rendering/block_drag_handle.dart b/packages/block_editor/lib/src/rendering/block_drag_handle.dart
+index 3b6377f..0f54041 100644
+--- a/packages/block_editor/lib/src/rendering/block_drag_handle.dart
++++ b/packages/block_editor/lib/src/rendering/block_drag_handle.dart
+@@ -26,6 +26,7 @@ class BlockDragHandle extends StatefulWidget {
+     this.onActionMenuRequested,
+     this.onAddBlockRequested,
+     this.showAddBlockButton = false,
++    this.compact = false,
+   });
+ 
+   /// The current index of this block in the root block list.
+@@ -58,6 +59,9 @@ class BlockDragHandle extends StatefulWidget {
+   /// Whether to render the inline add-block button next to the drag handle.
+   final bool showAddBlockButton;
+ 
++  /// A single 20 px grip in the host's reserved narrow-page gutter.
++  final bool compact;
++
+   @override
+   State<BlockDragHandle> createState() => _BlockDragHandleState();
+ }
+@@ -79,7 +83,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
+             : mediaWidth;
+         final tooNarrow = availableWidth < 600;
+ 
+-        if (widget.readOnly || tooNarrow) {
++        if (widget.readOnly || (tooNarrow && !widget.compact)) {
+           return widget.child;
+         }
+ 
+@@ -91,7 +95,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
+             child: Row(
+               mainAxisSize: MainAxisSize.min,
+               children: [
+-                if (widget.showAddBlockButton) ...[
++                if (widget.showAddBlockButton && !widget.compact) ...[
+                   BlockEditorTooltip(
+                     message: 'Add block below',
+                     waitDuration: const Duration(milliseconds: 650),
+@@ -109,6 +113,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
+                     data: widget.blockId,
+                     feedback: widget.feedbackWidget,
+                     child: _BlockControlButton(
++                      compact: widget.compact,
+                       icon: Icons.drag_indicator,
+                       onTapUp: widget.onActionMenuRequested != null
+                           ? (details) => widget.onActionMenuRequested!(
+@@ -132,7 +137,11 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
+             crossAxisAlignment: CrossAxisAlignment.start,
+             children: [
+               SizedBox(
+-                width: widget.showAddBlockButton ? 50 : 26,
++                width: widget.compact
++                    ? 20
++                    : widget.showAddBlockButton
++                    ? 50
++                    : 26,
+                 child: Padding(
+                   padding: const EdgeInsets.only(top: 1),
+                   child: controls,
+@@ -148,8 +157,14 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
+ }
+ 
+ class _BlockControlButton extends StatelessWidget {
+-  const _BlockControlButton({required this.icon, this.onTap, this.onTapUp});
++  const _BlockControlButton({
++    this.compact = false,
++    required this.icon,
++    this.onTap,
++    this.onTapUp,
++  });
+ 
++  final bool compact;
+   final IconData icon;
+   final VoidCallback? onTap;
+   final GestureTapUpCallback? onTapUp;
+@@ -168,7 +183,7 @@ class _BlockControlButton extends StatelessWidget {
+           border: Border.all(color: editorTheme.border.withValues(alpha: 0.75)),
+         ),
+         child: SizedBox.square(
+-          dimension: 22,
++          dimension: compact ? 20 : 22,
+           child: Icon(icon, size: 14, color: editorTheme.mutedForeground),
+         ),
+       ),
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_widget.dart b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+index 9fd9fdd..f15bec7 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_widget.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+@@ -109,6 +109,7 @@ class BlockEditorWidget extends StatefulWidget {
+     this.variables = const {},
+     this.toolbarBreakpoint = 768.0,
+     this.showFormattingToolbar = true,
++    this.markdownOnly = false,
+     this.agentBlockId,
+     this.onPasteText,
+     this.slashCommandAllowlist,
+@@ -167,6 +168,9 @@ class BlockEditorWidget extends StatefulWidget {
+   /// this to false to avoid showing a duplicate floating toolbar.
+   final bool showFormattingToolbar;
+ 
++  /// Expose only actions that can be saved in a Markdown file.
++  final bool markdownOnly;
++
+   /// Paints a noninteractive agent marker beside this block. The host owns
+   /// the lifetime of the signal and all edit permissions.
+   final ValueListenable<String?>? agentBlockId;
+@@ -218,6 +222,24 @@ class BlockEditorWidget extends StatefulWidget {
+   /// Optional configuration for link cards.
+   final LinkBlockConfig? linkConfig;
+ 
++  /// Current selected text in global coordinates, for a host toolbar.
++  /// A recycled or off-screen row has no reliable anchor.
++  static Rect? selectionAnchor(GlobalKey key) {
++    final state = key.currentState;
++    if (state is! _BlockEditorWidgetState) return null;
++    final selection = state.widget.controller.selection;
++    if (selection is! ExpandedSelection) return null;
++    final range = selection.resolveOrder(
++      state.widget.controller.document.flatten().map((b) => b.id).toList(),
++    );
++    final start = range.start;
++    return state._glyphBounds(
++      start.blockId,
++      start.offset,
++      start.blockId == range.end.blockId ? range.end.offset : start.offset + 1,
++    );
++  }
++
+   @override
+   State<BlockEditorWidget> createState() => _BlockEditorWidgetState();
+ }
+@@ -290,6 +312,13 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+     return KeyboardShortcutHandler(
+       controller: widget.controller,
+       ops: _ops,
++      keymap: widget.markdownOnly
++          ? EditorKeymap(
++              bindings: EditorKeymap.standard.bindings.where(
++                (b) => b.commandId != EditorCommandIds.formatUnderline,
++              ),
++            )
++          : EditorKeymap.standard,
+       commandRegistry: _createCommandRegistry(),
+       onPostCommand: _handlePostCommand,
+     );
+@@ -484,6 +513,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+   @override
+   void didUpdateWidget(BlockEditorWidget oldWidget) {
+     super.didUpdateWidget(oldWidget);
++    if (oldWidget.markdownOnly != widget.markdownOnly) {
++      _shortcuts = _createShortcutHandler();
++    }
+     if (oldWidget.readOnly != widget.readOnly && widget.readOnly) {
+       _closeIMEConnection();
+     }
+@@ -743,6 +775,10 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+   Rect? _slashAnchor() {
+     final id = _slashTriggerBlockId;
+     if (id == null || _slashTriggerOffset < 1) return null;
++    return _glyphBounds(id, _slashTriggerOffset - 1, _slashTriggerOffset);
++  }
++
++  Rect? _glyphBounds(String id, int start, int end) {
+     final renderer = _findRichTextRenderer(id);
+     if (renderer == null) return null;
+     RenderParagraph? paragraph;
+@@ -760,16 +796,15 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+     visit(root);
+     final text = paragraph;
+     if (text == null || !text.hasSize) return null;
+-    final offset = modelToVisualOffset(
+-      renderer.widget.delta,
+-      _slashTriggerOffset - 1,
+-      widget.variables,
+-    );
++    int visual(int index) =>
++        modelToVisualOffset(renderer.widget.delta, index, widget.variables);
+     final boxes = text.getBoxesForSelection(
+-      TextSelection(baseOffset: offset, extentOffset: offset + 1),
++      TextSelection(baseOffset: visual(start), extentOffset: visual(end)),
+     );
+     if (boxes.isEmpty) return null;
+-    final box = boxes.first.toRect();
++    final box = boxes
++        .map((b) => b.toRect())
++        .reduce((a, b) => a.expandToInclude(b));
+     return Rect.fromPoints(
+       text.localToGlobal(box.topLeft),
+       text.localToGlobal(box.bottomRight),
+@@ -795,6 +830,24 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+     });
+   }
+ 
++  void _openMarkdownLink(InlineLinkActivation link) {
++    if (link.target.startsWith('#')) {
++      final slug = Uri.tryParse(link.target)?.fragment;
++      if (slug != null) {
++        final heading = TocBlockWidget.uniqueHeading(
++          widget.controller.document,
++          slug,
++        );
++        if (heading != null) {
++          widget.controller.collapseSelection(heading.id, 0);
++          widget.controller.revealBlock(heading.id);
++          return;
++        }
++      }
++    }
++    widget.onInlineLinkActivated?.call(link);
++  }
++
+   void _showActionMenu(String blockId, Offset globalPosition) {
+     setState(() {
+       _actionMenuBlockId = blockId;
+@@ -2622,72 +2675,87 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+       widget.selectionColor ?? editorTheme.selection,
+     );
+ 
+-    final list = ListView.builder(
+-      controller: _scrollController,
+-      physics: const ClampingScrollPhysics(
+-        parent: RangeMaintainingScrollPhysics(),
+-      ),
+-      padding: widget.padding,
+-      itemCount: blocks.length,
+-      itemBuilder: (context, index) {
+-        // Text changes notify mounted items directly. A recycled row must
+-        // still mount from the live document, not the builder's old snapshot.
+-        final liveBlocks = widget.controller.document.blocks;
+-        if (index >= liveBlocks.length) return null;
+-        final rawNode = liveBlocks[index];
+-        final blockKey = _keyForBlock(rawNode.id);
+-        final number = rawNode.type == BlockTypes.numberedList
+-            ? _resolveNumber(blocks, index)
+-            : 1;
+-        final node = rawNode.type == BlockTypes.numberedList
+-            ? rawNode.copyWith(
+-                attributes: {...rawNode.attributes, 'number': number},
+-              )
+-            : rawNode;
+-
+-        final spacing = _spacingForBlock(context, blocks, index);
+-        final child = BlockDropTarget(
+-          index: index,
+-          blockId: rawNode.id,
+-          onEvent: _handleEvent,
+-          totalBlocks: blocks.length,
+-          blockIdResolver: (dragIndex) =>
+-              dragIndex < blocks.length ? blocks[dragIndex].id : null,
+-          child: Padding(
+-            padding: spacing,
+-            child: BlockDragHandle(
++    final list = LayoutBuilder(
++      builder: (context, constraints) {
++        // Fit the grip inside the existing page inset on compact file panes.
++        final compactGrip =
++            widget.markdownOnly &&
++            !widget.readOnly &&
++            widget.padding.left >= 20 &&
++            constraints.maxWidth - widget.padding.horizontal < 600;
++        return ListView.builder(
++          controller: _scrollController,
++          physics: const ClampingScrollPhysics(
++            parent: RangeMaintainingScrollPhysics(),
++          ),
++          padding: compactGrip
++              ? widget.padding.copyWith(left: widget.padding.left - 20)
++              : widget.padding,
++          itemCount: blocks.length,
++          itemBuilder: (context, index) {
++            // Text changes notify mounted items directly. A recycled row must
++            // still mount from the live document, not the builder's old snapshot.
++            final liveBlocks = widget.controller.document.blocks;
++            if (index >= liveBlocks.length) return null;
++            final rawNode = liveBlocks[index];
++            final blockKey = _keyForBlock(rawNode.id);
++            final number = rawNode.type == BlockTypes.numberedList
++                ? _resolveNumber(blocks, index)
++                : 1;
++            final node = rawNode.type == BlockTypes.numberedList
++                ? rawNode.copyWith(
++                    attributes: {...rawNode.attributes, 'number': number},
++                  )
++                : rawNode;
++
++            final spacing = _spacingForBlock(context, blocks, index);
++            final child = BlockDropTarget(
+               index: index,
+               blockId: rawNode.id,
+               onEvent: _handleEvent,
+-              readOnly: widget.readOnly,
+-              onActionMenuRequested: widget.readOnly ? null : _showActionMenu,
+-              onAddBlockRequested: widget.readOnly
+-                  ? null
+-                  : () => _insertParagraphAfterBlock(rawNode.id),
+-              feedbackWidget: BlockGhost(
+-                node: rawNode,
+-                width: _dragGhostMaxWidth(),
+-              ),
+-              child: KeyedSubtree(
+-                key: blockKey,
+-                child: _BlockItemWidget(
+-                  agentBlockId: widget.agentBlockId,
+-                  editorFocusNode: _focusNode,
+-                  initialNode: node,
+-                  controller: widget.controller,
+-                  chromeListenable: _chrome,
+-                  paintSelectionOverContent: _usesBlockLevelSelection(
+-                    rawNode.type,
+-                  ),
+-                  cursorColor: cursorColor,
+-                  selectionColor: selectionColor,
++              totalBlocks: blocks.length,
++              blockIdResolver: (dragIndex) =>
++                  dragIndex < blocks.length ? blocks[dragIndex].id : null,
++              child: Padding(
++                padding: spacing,
++                child: BlockDragHandle(
++                  compact: compactGrip,
++                  index: index,
++                  blockId: rawNode.id,
+                   onEvent: _handleEvent,
++                  readOnly: widget.readOnly,
++                  onActionMenuRequested: widget.readOnly
++                      ? null
++                      : _showActionMenu,
++                  onAddBlockRequested: widget.readOnly
++                      ? null
++                      : () => _insertParagraphAfterBlock(rawNode.id),
++                  feedbackWidget: BlockGhost(
++                    node: rawNode,
++                    width: _dragGhostMaxWidth(),
++                  ),
++                  child: KeyedSubtree(
++                    key: blockKey,
++                    child: _BlockItemWidget(
++                      agentBlockId: widget.agentBlockId,
++                      editorFocusNode: _focusNode,
++                      initialNode: node,
++                      controller: widget.controller,
++                      chromeListenable: _chrome,
++                      paintSelectionOverContent: _usesBlockLevelSelection(
++                        rawNode.type,
++                      ),
++                      cursorColor: cursorColor,
++                      selectionColor: selectionColor,
++                      onEvent: _handleEvent,
++                    ),
++                  ),
+                 ),
+               ),
+-            ),
+-          ),
++            );
++            return child;
++          },
+         );
+-        return child;
+       },
+     );
+     final selectionSurface = Listener(
+@@ -2751,6 +2819,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+           controller: widget.controller,
+           blockId: _actionMenuBlockId ?? '',
+           globalPosition: _actionMenuPosition,
++          markdownOnly: widget.markdownOnly,
++          editorKey: _editorKey,
+           onDismiss: _hideActionMenu,
+         ),
+         child: focusedEditor,
+@@ -2761,6 +2831,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+         ? OverlayPortal(
+             controller: _toolbarController,
+             overlayChildBuilder: (_) => FormattingToolbar(
++              markdownOnly: widget.markdownOnly,
+               controller: widget.controller,
+               ops: _ops,
+               anchorKey: _anchorKeyForSelection(),
+@@ -2780,7 +2851,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+       cursorColor: cursorColor,
+       selectionColor: selectionColor,
+       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
+-      onInlineLinkActivated: widget.onInlineLinkActivated,
++      onInlineLinkActivated: widget.markdownOnly
++          ? _openMarkdownLink
++          : widget.onInlineLinkActivated,
+       sourceEditingConfig: widget.sourceEditingConfig,
+       referenceActions: widget.referenceActions,
+       imageConfig: widget.imageConfig,
+diff --git a/packages/block_editor/lib/src/rendering/block_widgets.dart b/packages/block_editor/lib/src/rendering/block_widgets.dart
+index b72a0e0..4edbe45 100644
+--- a/packages/block_editor/lib/src/rendering/block_widgets.dart
++++ b/packages/block_editor/lib/src/rendering/block_widgets.dart
+@@ -140,7 +140,9 @@ TextStyle _sourceEditorTextStyle(
+   // Match prose body size; keep mono family from host/theme.
+   return base.copyWith(
+     color: base.color ?? markdownTheme.codeBlockForeground,
+-    fontSize: body.fontSize ?? base.fontSize ?? 16,
++    fontSize: markdownTheme.fileLayout
++        ? markdownTheme.inlineCodeStyle.fontSize
++        : body.fontSize ?? base.fontSize ?? 16,
+     height: body.height ?? base.height ?? 1.58,
+     letterSpacing: 0,
+   );
+@@ -416,8 +418,9 @@ class _ParagraphWidgetState extends State<ParagraphWidget> {
+                     child: Text(
+                       "Type '/' for commands",
+                       style: baseStyle.copyWith(
+-                        color: editorTheme.mutedForeground.withValues(
+-                          alpha: 0.55,
++                        color: Color.alphaBlend(
++                          editorTheme.foreground.withValues(alpha: 0.72),
++                          editorTheme.background,
+                         ),
+                       ),
+                     ),
+@@ -1715,9 +1718,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
+     final splitPreview =
+         !readOnly && _splitPreviewActive && widget.splitPreviewWhileEditing;
+     final showPreview = readOnly || !_focusNode.hasFocus;
+-    final source = _source.trim().isEmpty ? widget.emptyText : _source;
++    final source = _source;
+     final splitMinHeight = math.max(
+-      widget.label == 'mermaid' ? 260.0 : 164.0,
++      widget.label == 'mermaid' ? 100.0 : 52.0,
+       _lineCount * _textLineHeight(textStyle) + 22.0,
+     );
+     final splitPreviewHeight = widget.splitPreviewHeightBuilder?.call(source);
+@@ -1758,7 +1761,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
+             ? outerConstraints.maxWidth
+             : 800.0;
+         // Mermaid: prefer wide enough for side-by-side edit/preview when room.
+-        final target = widget.label == 'mermaid'
++        final target = (splitPreview || markdownTheme.fileLayout)
++            ? maxW
++            : widget.label == 'mermaid'
+             ? math.max(comfortMin, math.min(maxW, 720.0))
+             : math.max(sourceWidth + 48, comfortMin);
+         final preferred = math.min(maxW, target).toDouble();
+@@ -1831,7 +1836,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
+                                   key: ValueKey(
+                                     'block-editor-source-editor-${widget.blockId}',
+                                   ),
+-                                  height: splitPanelHeight,
++                                  height: constraints.maxWidth < 560
++                                      ? splitMinHeight
++                                      : splitPanelHeight,
+                                   child: DecoratedBox(
+                                     decoration: BoxDecoration(
+                                       color: editorTheme.background.withValues(
+@@ -1860,7 +1867,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
+                                   key: ValueKey(
+                                     'block-editor-source-preview-${widget.blockId}',
+                                   ),
+-                                  height: splitPanelHeight,
++                                  height: widget.label == 'math'
++                                      ? null
++                                      : splitPanelHeight,
+                                   child: preview,
+                                 );
+                                 // Prefer side-by-side once there is room for two panels
+@@ -2390,10 +2399,10 @@ class _MathPreview extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+     final mathSource = _normalizedMathSource(source);
+-    if (mathSource.isEmpty || source == 'Empty math block') {
++    if (mathSource.isEmpty) {
+       return Center(
+         child: Text(
+-          source,
++          'Empty math block',
+           textAlign: TextAlign.center,
+           style: style.copyWith(
+             color: markdownTheme.codeBlockMutedForeground,
+@@ -2406,45 +2415,49 @@ class _MathPreview extends StatelessWidget {
+     return Center(
+       child: Padding(
+         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+-        child: SingleChildScrollView(
+-          scrollDirection: Axis.horizontal,
+-          child: Math.tex(
+-            mathSource,
+-            mathStyle: MathStyle.display,
+-            textStyle: TextStyle(
+-              fontSize: displaySize.clamp(18.0, 28.0),
+-              color: markdownTheme.codeBlockForeground,
+-              height: 1.2,
+-            ),
+-            onErrorFallback: (error) {
+-              // Retry once with common Markdown/KaTeX → TeX normalizations.
+-              final retry = _softNormalizeMath(mathSource);
+-              if (retry != mathSource) {
+-                try {
+-                  return Math.tex(
+-                    retry,
+-                    mathStyle: MathStyle.display,
+-                    textStyle: TextStyle(
+-                      fontSize: displaySize.clamp(18.0, 28.0),
+-                      color: markdownTheme.codeBlockForeground,
+-                      height: 1.2,
+-                    ),
+-                    onErrorFallback: (inner) => _MathErrorPreview(
+-                      source: mathSource,
+-                      message: inner.messageWithType,
+-                      style: style,
+-                    ),
+-                  );
+-                } catch (_) {
+-                  // fall through
++        child: LayoutBuilder(
++          builder: (context, bounds) => SingleChildScrollView(
++            scrollDirection: Axis.horizontal,
++            child: Math.tex(
++              mathSource,
++              mathStyle: MathStyle.display,
++              textStyle: TextStyle(
++                fontSize: displaySize.clamp(18.0, 28.0),
++                color: markdownTheme.codeBlockForeground,
++                height: 1.2,
++              ),
++              onErrorFallback: (error) {
++                // Retry once with common Markdown/KaTeX → TeX normalizations.
++                final retry = _softNormalizeMath(mathSource);
++                if (retry != mathSource) {
++                  try {
++                    return Math.tex(
++                      retry,
++                      mathStyle: MathStyle.display,
++                      textStyle: TextStyle(
++                        fontSize: displaySize.clamp(18.0, 28.0),
++                        color: markdownTheme.codeBlockForeground,
++                        height: 1.2,
++                      ),
++                      onErrorFallback: (inner) => _MathErrorPreview(
++                        maxWidth: bounds.maxWidth,
++                        source: mathSource,
++                        message: inner.messageWithType,
++                        style: style,
++                      ),
++                    );
++                  } catch (_) {
++                    // fall through
++                  }
+                 }
+-              }
+-              return _MathErrorPreview(
+-                source: mathSource,
+-                message: error.messageWithType,
+-                style: style,
+-              );
+-            },
++                return _MathErrorPreview(
++                  maxWidth: bounds.maxWidth,
++                  source: mathSource,
++                  message: error.messageWithType,
++                  style: style,
++                );
++              },
++            ),
+           ),
+         ),
+       ),
+@@ -2483,7 +2496,9 @@ String _softNormalizeMath(String source) {
+ }
+ 
+ class _MathErrorPreview extends StatelessWidget {
++  final double maxWidth;
+   const _MathErrorPreview({
++    required this.maxWidth,
+     required this.source,
+     required this.message,
+     required this.style,
+@@ -2496,29 +2511,32 @@ class _MathErrorPreview extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+-    return Column(
+-      mainAxisSize: MainAxisSize.min,
+-      crossAxisAlignment: CrossAxisAlignment.start,
+-      children: [
+-        Text(
+-          'Invalid math',
+-          style: style.copyWith(
+-            color: markdownTheme.codeBlockForeground,
+-            fontWeight: FontWeight.w700,
+-            height: 1.25,
++    return SizedBox(
++      width: maxWidth.isFinite ? maxWidth : null,
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Text(
++            'Invalid math',
++            style: style.copyWith(
++              color: markdownTheme.codeBlockForeground,
++              fontWeight: FontWeight.w700,
++              height: 1.25,
++            ),
+           ),
+-        ),
+-        const SizedBox(height: 4),
+-        Text(
+-          message,
+-          style: style.copyWith(
+-            color: markdownTheme.codeBlockMutedForeground,
+-            height: 1.35,
++          const SizedBox(height: 4),
++          Text(
++            message,
++            style: style.copyWith(
++              color: markdownTheme.codeBlockMutedForeground,
++              height: 1.35,
++            ),
+           ),
+-        ),
+-        const SizedBox(height: 6),
+-        Text(source, style: style),
+-      ],
++          const SizedBox(height: 6),
++          Text(source, style: style),
++        ],
++      ),
+     );
+   }
+ }
+@@ -2543,6 +2561,15 @@ class _MermaidPreview extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final editorTheme = BlockEditorThemeData.fromContext(context);
+     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
++    if (source.trim().isEmpty) {
++      return Center(
++        child: Text(
++          'Empty Mermaid diagram',
++          textAlign: TextAlign.center,
++          style: style.copyWith(color: markdownTheme.codeBlockMutedForeground),
++        ),
++      );
++    }
+     final diagram = _MermaidDiagramParser.parse(source);
+     final paintSpec = _MermaidPaintSpec(
+       surface: editorTheme.background,
+@@ -2635,25 +2662,22 @@ class _MermaidSourceFallback extends StatelessWidget {
+           ),
+         ),
+         const SizedBox(height: 8),
+-        if (edges.isEmpty)
+-          Text(source, style: style)
+-        else
+-          for (final edge in edges)
+-            Padding(
+-              padding: const EdgeInsets.only(bottom: 5),
+-              child: Row(
+-                mainAxisSize: MainAxisSize.min,
+-                children: [
+-                  Icon(
+-                    Icons.account_tree_outlined,
+-                    size: 14,
+-                    color: markdownTheme.codeBlockMutedForeground,
+-                  ),
+-                  const SizedBox(width: 8),
+-                  Flexible(child: Text(edge, style: style)),
+-                ],
+-              ),
++        for (final edge in edges)
++          Padding(
++            padding: const EdgeInsets.only(bottom: 5),
++            child: Row(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Icon(
++                  Icons.account_tree_outlined,
++                  size: 14,
++                  color: markdownTheme.codeBlockMutedForeground,
++                ),
++                const SizedBox(width: 8),
++                Flexible(child: Text(edge, style: style)),
++              ],
+             ),
++          ),
+       ],
+     );
+   }
+@@ -2952,7 +2976,7 @@ class _MermaidFlowDiagram implements _MermaidDiagram {
+   void paint(Canvas canvas, Size size, _MermaidPaintSpec spec) {
+     final rects = _layout(size);
+     final edgePaint = Paint()
+-      ..color = spec.border.withValues(alpha: 0.9)
++      ..color = spec.foreground.withValues(alpha: 0.68)
+       ..strokeWidth = 1.4
+       ..style = PaintingStyle.stroke
+       ..strokeCap = StrokeCap.round;
+@@ -3124,12 +3148,12 @@ class _MermaidSequenceDiagram implements _MermaidDiagram {
+     final xs = _participantPositions(size.width);
+     final participantById = {for (final p in participants) p.id: p};
+     final linePaint = Paint()
+-      ..color = spec.border.withValues(alpha: 0.82)
++      ..color = spec.foreground.withValues(alpha: 0.68)
+       ..strokeWidth = 1.3
+       ..style = PaintingStyle.stroke
+       ..strokeCap = StrokeCap.round;
+     final lifelinePaint = Paint()
+-      ..color = spec.border.withValues(alpha: 0.5)
++      ..color = spec.foreground.withValues(alpha: 0.54)
+       ..strokeWidth = 1
+       ..style = PaintingStyle.stroke;
+ 
+@@ -3756,6 +3780,7 @@ class _TableWidgetState extends State<TableWidget> {
+   static const double _minRowHeight = 32;
+   static const double _maxRowHeight = 360;
+ 
++  final _horizontal = ScrollController();
+   final GlobalKey _tableShellKey = GlobalKey();
+   final GlobalKey _tableKey = GlobalKey();
+   _TableDrag? _drag;
+@@ -3804,6 +3829,7 @@ class _TableWidgetState extends State<TableWidget> {
+   @override
+   void dispose() {
+     _focusRequests?.cancel();
++    _horizontal.dispose();
+     _resetDrag();
+     super.dispose();
+   }
+@@ -3896,104 +3922,135 @@ class _TableWidgetState extends State<TableWidget> {
+         mainAxisSize: MainAxisSize.min,
+         crossAxisAlignment: _crossAxisAlignmentForAttributes(widget.attributes),
+         children: [
+-          MouseRegion(
+-            cursor: readOnly
+-                ? SystemMouseCursors.basic
+-                : SystemMouseCursors.text,
+-            onEnter: readOnly
+-                ? null
+-                : (_) {
+-                    if (!_hoveringTable) {
+-                      _controlPortal.show();
+-                      setState(() => _hoveringTable = true);
+-                    }
+-                  },
+-            onExit: readOnly ? null : (_) => _leaveTable(),
+-            child: _wrapReadonlyTap(
+-              readOnly: readOnly,
+-              child: OverlayPortal(
+-                controller: _controlPortal,
+-                overlayChildBuilder: (context) => !showControls
+-                    ? const SizedBox.shrink()
+-                    : _controlLayer(
+-                        rowCount: effectiveRows.length,
+-                        columnCount: columnCount,
+-                        alignments: sourceAlignments,
+-                        activeRowIndex: activeRowIndex,
+-                        activeColumnIndex: activeColumnIndex,
+-                      ),
+-                child: CompositedTransformTarget(
+-                  link: _gridLink,
+-                  key: _tableShellKey,
+-                  child: ClipRRect(
+-                    borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+-                    child: DecoratedBox(
+-                      decoration: BoxDecoration(
+-                        color: editorTheme.background,
+-                        border: Border.all(
+-                          color: markdownTheme.tableBorder,
+-                          width: 1,
+-                        ),
+-                        borderRadius: BorderRadius.circular(
+-                          editorTheme.radiusSm,
++          Padding(
++            // Reserve the part of the tool gutters missing from a compact
++            // document inset. This never changes when entering or leaving.
++            padding: markdownTheme.fileLayout && !readOnly
++                ? EdgeInsets.only(
++                    left: math.max(
++                      0,
++                      _rowHandleGutter - markdownTheme.pagePadding.left,
++                    ),
++                    right: math.max(
++                      0,
++                      _edgeAddGutter - markdownTheme.pagePadding.right,
++                    ),
++                  )
++                : EdgeInsets.zero,
++            child: MouseRegion(
++              cursor: readOnly
++                  ? SystemMouseCursors.basic
++                  : SystemMouseCursors.text,
++              onEnter: readOnly
++                  ? null
++                  : (_) {
++                      if (!_hoveringTable) {
++                        _controlPortal.show();
++                        setState(() => _hoveringTable = true);
++                      }
++                    },
++              onExit: readOnly ? null : (_) => _leaveTable(),
++              child: _wrapReadonlyTap(
++                readOnly: readOnly,
++                child: OverlayPortal(
++                  controller: _controlPortal,
++                  overlayChildBuilder: (context) => !showControls
++                      ? const SizedBox.shrink()
++                      : _controlLayer(
++                          rowCount: effectiveRows.length,
++                          columnCount: columnCount,
++                          alignments: sourceAlignments,
++                          activeRowIndex: activeRowIndex,
++                          activeColumnIndex: activeColumnIndex,
+                         ),
+-                      ),
+-                      child: SingleChildScrollView(
+-                        scrollDirection: Axis.horizontal,
+-                        // No rubber-band bounce on wide tables (match IDE).
+-                        physics: const ClampingScrollPhysics(
+-                          parent: RangeMaintainingScrollPhysics(),
++                  child: CompositedTransformTarget(
++                    link: _gridLink,
++                    key: _tableShellKey,
++                    child: ClipRRect(
++                      borderRadius: BorderRadius.circular(editorTheme.radiusSm),
++                      child: DecoratedBox(
++                        decoration: BoxDecoration(
++                          color: editorTheme.background,
++                          border: Border.all(
++                            color: markdownTheme.tableBorder,
++                            width: 1,
++                          ),
++                          borderRadius: BorderRadius.circular(
++                            editorTheme.radiusSm,
++                          ),
+                         ),
+-                        child: Table(
+-                          key: _tableKey,
+-                          defaultColumnWidth: const IntrinsicColumnWidth(),
+-                          columnWidths: {
+-                            for (var column = 0; column < columnCount; column++)
+-                              if (_columnWidths[columnOrder[column]] != null)
+-                                column: FixedColumnWidth(
+-                                  _columnWidths[columnOrder[column]]!,
+-                                ),
+-                          },
+-                          border: TableBorder(
+-                            horizontalInside: BorderSide(
+-                              color: markdownTheme.tableBorder,
+-                              width: 0.8,
+-                            ),
+-                            verticalInside: BorderSide(
+-                              color: markdownTheme.tableBorder,
+-                              width: 0.8,
+-                            ),
++                        child: RawScrollbar(
++                          controller: _horizontal,
++                          thumbVisibility: true,
++                          thickness: 4,
++                          radius: const Radius.circular(4),
++                          thumbColor: editorTheme.mutedForeground.withValues(
++                            alpha: .62,
+                           ),
+-                          children: [
+-                            _buildRow(
+-                              context,
+-                              cells: effectiveHeaders,
+-                              columnOrder: columnOrder,
+-                              columnCount: columnCount,
+-                              rowIndex: -1,
+-                              header: true,
+-                              readOnly: readOnly,
+-                              rowCount: effectiveRows.length,
+-                              activeRowIndex: activeRowIndex,
+-                              activeColumnIndex: activeColumnIndex,
+-                              alignments: sourceAlignments,
+-                              showCrossBand: showCrossBand,
++                          child: SingleChildScrollView(
++                            controller: _horizontal,
++                            scrollDirection: Axis.horizontal,
++                            // No rubber-band bounce on wide tables (match IDE).
++                            physics: const ClampingScrollPhysics(
++                              parent: RangeMaintainingScrollPhysics(),
+                             ),
+-                            for (final index in rowOrder)
+-                              _buildRow(
+-                                context,
+-                                cells: effectiveRows[index],
+-                                columnOrder: columnOrder,
+-                                columnCount: columnCount,
+-                                rowIndex: index,
+-                                readOnly: readOnly,
+-                                rowCount: effectiveRows.length,
+-                                activeRowIndex: activeRowIndex,
+-                                activeColumnIndex: activeColumnIndex,
+-                                alignments: sourceAlignments,
+-                                showCrossBand: showCrossBand,
++                            child: Table(
++                              key: _tableKey,
++                              defaultColumnWidth: const IntrinsicColumnWidth(),
++                              columnWidths: {
++                                for (
++                                  var column = 0;
++                                  column < columnCount;
++                                  column++
++                                )
++                                  if (_columnWidths[columnOrder[column]] !=
++                                      null)
++                                    column: FixedColumnWidth(
++                                      _columnWidths[columnOrder[column]]!,
++                                    ),
++                              },
++                              border: TableBorder(
++                                horizontalInside: BorderSide(
++                                  color: markdownTheme.tableBorder,
++                                  width: 0.8,
++                                ),
++                                verticalInside: BorderSide(
++                                  color: markdownTheme.tableBorder,
++                                  width: 0.8,
++                                ),
+                               ),
+-                          ],
++                              children: [
++                                _buildRow(
++                                  context,
++                                  cells: effectiveHeaders,
++                                  columnOrder: columnOrder,
++                                  columnCount: columnCount,
++                                  rowIndex: -1,
++                                  header: true,
++                                  readOnly: readOnly,
++                                  rowCount: effectiveRows.length,
++                                  activeRowIndex: activeRowIndex,
++                                  activeColumnIndex: activeColumnIndex,
++                                  alignments: sourceAlignments,
++                                  showCrossBand: showCrossBand,
++                                ),
++                                for (final index in rowOrder)
++                                  _buildRow(
++                                    context,
++                                    cells: effectiveRows[index],
++                                    columnOrder: columnOrder,
++                                    columnCount: columnCount,
++                                    rowIndex: index,
++                                    readOnly: readOnly,
++                                    rowCount: effectiveRows.length,
++                                    activeRowIndex: activeRowIndex,
++                                    activeColumnIndex: activeColumnIndex,
++                                    alignments: sourceAlignments,
++                                    showCrossBand: showCrossBand,
++                                  ),
++                              ],
++                            ),
++                          ),
+                         ),
+                       ),
+                     ),
+@@ -4597,7 +4654,8 @@ class _TableWidgetState extends State<TableWidget> {
+     if (grid == null || !grid.hasSize) return const SizedBox.shrink();
+     final global = grid.localToGlobal(Offset.zero);
+     final size = grid.size;
+-    final edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
++    var edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
++    var leftRoom = global.dx;
+     // A split pane can start well inside the window. Prefer the free side
+     // of the document viewport so the row grip does not cover its divider.
+     final viewport = Scrollable.maybeOf(
+@@ -4605,11 +4663,13 @@ class _TableWidgetState extends State<TableWidget> {
+       axis: Axis.vertical,
+     )?.context.findRenderObject();
+     var flipRow = global.dx < _rowHandleGutter;
+-    if (!flipRow && viewport is RenderBox && viewport.hasSize) {
++    if (viewport is RenderBox && viewport.hasSize) {
+       final x = viewport.globalToLocal(global).dx;
+       final room = viewport.size.width - x - size.width;
++      leftRoom = x;
++      edgeRoom = room;
+       flipRow =
+-          x < _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
++          x <= _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
+     }
+     var dragBounds = (Offset.zero & size).inflate(18);
+     if (_drag != null && viewport is RenderBox && viewport.hasSize) {
+@@ -4671,6 +4731,7 @@ class _TableWidgetState extends State<TableWidget> {
+                               flipRow: flipRow,
+                               flipColumn: flipColumn,
+                               edgeRoom: edgeRoom,
++                              leftRoom: leftRoom,
+                             ),
+                           ),
+                         ),
+@@ -4709,6 +4770,7 @@ class _TableWidgetState extends State<TableWidget> {
+     required bool flipRow,
+     required bool flipColumn,
+     required double edgeRoom,
++    required double leftRoom,
+   }) {
+     final overlays = <Widget>[];
+     final maxTop = math.max(0.0, shellSize.height - _controlHeight);
+@@ -4760,12 +4822,18 @@ class _TableWidgetState extends State<TableWidget> {
+     if (activeColumnIndex != null && _activeColumnRect != null) {
+       final column = activeColumnIndex;
+       final rect = _activeColumnRect!.shift(gridRect.topLeft);
+-      final maxLeft = shellSize.width > _columnControlWidth
+-          ? shellSize.width - _columnControlWidth
+-          : 0.0;
++      final minLeft = math.max(0.0, tableLeft - leftRoom + 2);
++      final maxLeft = math.max(
++        minLeft,
++        math.min(shellSize.width, tableRight + edgeRoom - 2) -
++            _columnControlWidth,
++      );
+       overlays.add(
+         Positioned(
+-          left: (rect.center.dx - _columnControlWidth / 2).clamp(0.0, maxLeft),
++          left: (rect.center.dx - _columnControlWidth / 2).clamp(
++            minLeft,
++            maxLeft,
++          ),
+           top: flipColumn
+               ? tableBottom + _controlGap
+               : (rect.top - _controlHeight - _controlGap).clamp(0.0, maxTop),
+@@ -4850,7 +4918,10 @@ class _TableWidgetState extends State<TableWidget> {
+       // Notion: row grip + actions sit on the LEFT of the grid.
+       final left = flipRow
+           ? math.min(tableRight + 2, tableRight + edgeRoom - _rowControlWidth)
+-          : math.max(2.0, (_rowHandleGutter - _rowControlWidth) / 2);
++          : math.max(
++              tableLeft - leftRoom + 2,
++              (_rowHandleGutter - _rowControlWidth) / 2,
++            );
+       overlays.add(
+         Positioned(
+           left: left,
+diff --git a/packages/block_editor/lib/src/rendering/formatting_toolbar.dart b/packages/block_editor/lib/src/rendering/formatting_toolbar.dart
+index 43c35a5..b65e331 100644
+--- a/packages/block_editor/lib/src/rendering/formatting_toolbar.dart
++++ b/packages/block_editor/lib/src/rendering/formatting_toolbar.dart
+@@ -1,6 +1,8 @@
+ library;
+ 
+-import 'dart:async';
++import 'dart:math' as math;
++
++import 'reference_editor.dart';
+ 
+ import 'package:flutter/material.dart';
+ import 'package:block_editor/block_editor.dart';
+@@ -189,6 +191,7 @@ class FormattingToolbar extends StatefulWidget {
+     required this.editorKey,
+     required this.toolbarBreakpoint,
+     required this.availableWidth,
++    this.markdownOnly = false,
+     this.onColorPickerRequested,
+   });
+ 
+@@ -198,6 +201,9 @@ class FormattingToolbar extends StatefulWidget {
+   /// The editing operations delegate used to apply inline formatting.
+   final EditorEditingOperations ops;
+ 
++  /// Hide formatting without a portable Markdown representation.
++  final bool markdownOnly;
++
+   /// The [GlobalKey] of the anchor block widget for wide-screen positioning.
+   final GlobalKey? anchorKey;
+ 
+@@ -300,6 +306,7 @@ class _FormattingToolbarState extends State<FormattingToolbar> {
+           child: FormattingToolbarControls(
+             controller: widget.controller,
+             ops: widget.ops,
++            markdownOnly: widget.markdownOnly,
+             onColorPickerRequested: widget.onColorPickerRequested,
+             mainAxisAlignment: MainAxisAlignment.start,
+             mainAxisSize: MainAxisSize.min,
+@@ -321,7 +328,11 @@ class FormattingToolbarControls extends StatefulWidget {
+     super.key,
+     required this.controller,
+     required this.ops,
++    this.markdownOnly = false,
+     this.onColorPickerRequested,
++    this.editorFocusNode,
++    this.boundsKey,
++    this.selectionAnchor,
+     this.mainAxisAlignment = MainAxisAlignment.spaceEvenly,
+     this.mainAxisSize = MainAxisSize.max,
+   });
+@@ -332,12 +343,24 @@ class FormattingToolbarControls extends StatefulWidget {
+   /// The editing operations delegate used to apply inline formatting.
+   final EditorEditingOperations ops;
+ 
++  /// Hide formatting without a portable Markdown representation.
++  final bool markdownOnly;
++
+   /// Optional callback for custom color pickers.
+   final Future<Color?> Function(Color? currentColor)? onColorPickerRequested;
+ 
+   /// How controls are distributed along the row.
+   final MainAxisAlignment mainAxisAlignment;
+ 
++  /// Return keyboard input to the host document after a popover closes.
++  final FocusNode? editorFocusNode;
++
++  /// The host pane's toolbar, when the controls are pinned.
++  final GlobalKey? boundsKey;
++
++  /// Measure the text on demand, only when opening an inline editor.
++  final Rect? Function()? selectionAnchor;
++
+   /// Whether the row should consume all horizontal space or shrink-wrap.
+   final MainAxisSize mainAxisSize;
+ 
+@@ -347,13 +370,78 @@ class FormattingToolbarControls extends StatefulWidget {
+ }
+ 
+ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
+-  OverlayEntry? _paletteEntry;
++  final _textKey = GlobalKey();
++  final _backgroundKey = GlobalKey();
++  final _linkKey = GlobalKey();
++  final _moreKey = GlobalKey();
++
++  Rect _bounds(GlobalKey? key) {
++    final box =
++        (key?.currentContext ?? context).findRenderObject()! as RenderBox;
++    return box.localToGlobal(Offset.zero) & box.size;
++  }
+ 
+-  @override
+-  void dispose() {
+-    _paletteEntry?.remove();
+-    _paletteEntry = null;
+-    super.dispose();
++  Future<T?> _popup<T>(
++    GlobalKey key,
++    double width,
++    WidgetBuilder builder,
++  ) async {
++    final pane = widget.boundsKey == null ? null : _bounds(widget.boundsKey);
++    final selection = key == _linkKey ? widget.selectionAnchor?.call() : null;
++    final anchor =
++        selection != null &&
++            selection.top >= (pane?.bottom ?? 0) &&
++            selection.bottom + 130 < MediaQuery.sizeOf(context).height
++        ? selection
++        : _bounds(key);
++    final value = await showGeneralDialog<T>(
++      context: context,
++      barrierDismissible: true,
++      barrierLabel: 'Cancel',
++      barrierColor: Colors.transparent,
++      transitionDuration: const Duration(milliseconds: 90),
++      pageBuilder: (ctx, _, _) => LayoutBuilder(
++        builder: (context, constraints) {
++          final left = math.max(8.0, (pane?.left ?? 0.0) + 8.0);
++          final right =
++              math.min(constraints.maxWidth, pane?.right ?? double.infinity) -
++              8;
++          final w = math.min(width, math.max(0.0, right - left));
++          final x =
++              (anchor == selection ? anchor.left : anchor.center.dx - w / 2)
++                  .clamp(left, math.max(left, right - w));
++          final above =
++              anchor.bottom + 140 > constraints.maxHeight && anchor.top > 150;
++          return Stack(
++            children: [
++              Positioned(
++                left: x.toDouble(),
++                width: w,
++                top: above ? null : anchor.bottom + 8,
++                bottom: above ? constraints.maxHeight - anchor.top + 8 : null,
++                child: ConstrainedBox(
++                  constraints: BoxConstraints(
++                    maxHeight: math.max(
++                      0.0,
++                      (above
++                              ? anchor.top
++                              : constraints.maxHeight - anchor.bottom) -
++                          16,
++                    ),
++                  ),
++                  child: BlockEditorPopupSurface(
++                    elevated: true,
++                    child: builder(ctx),
++                  ),
++                ),
++              ),
++            ],
++          );
++        },
++      ),
++    );
++    if (mounted) widget.editorFocusNode?.requestFocus();
++    return value;
+   }
+ 
+   Future<void> _handleColorButton({required bool isBackground}) async {
+@@ -366,8 +454,10 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
+ 
+     String? currentHex;
+     if (node?.delta != null) {
++      var offset = 0;
+       for (final op in node!.delta!.ops) {
+-        if (op is TextOp) {
++        offset += op is TextOp ? op.text.length : 1;
++        if (op is TextOp && offset > resolved.start.offset) {
+           currentHex = isBackground
+               ? op.attributes.backgroundColor
+               : op.attributes.color;
+@@ -376,40 +466,24 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
+       }
+     }
+ 
+-    if (widget.onColorPickerRequested != null) {
+-      final picked = await widget.onColorPickerRequested!(
+-        _hexToColor(currentHex),
+-      );
+-      if (picked != null && mounted) {
+-        _applyColorHex(_colorToHex(picked), isBackground: isBackground);
+-      }
++    final picker = widget.onColorPickerRequested;
++    final picked = picker != null
++        ? await picker(_hexToColor(currentHex))
++        : await _popup<Color>(
++            isBackground ? _backgroundKey : _textKey,
++            196,
++            (ctx) => _PalettePopover(
++              currentHex: currentHex,
++              onColorSelected: (value) => Navigator.of(ctx).pop(value),
++            ),
++          );
++    if (picked == null || !mounted || widget.controller.selection != sel) {
+       return;
+     }
+-
+-    if (!mounted) return;
+-    _showPalette(currentHex: currentHex, isBackground: isBackground);
+-  }
+-
+-  void _showPalette({required String? currentHex, required bool isBackground}) {
+-    _paletteEntry?.remove();
+-    _paletteEntry = null;
+-    late OverlayEntry entry;
+-    entry = OverlayEntry(
+-      builder: (_) => _PalettePopover(
+-        currentHex: currentHex,
+-        onColorSelected: (color) {
+-          entry.remove();
+-          _paletteEntry = null;
+-          _applyColorHex(_colorToHex(color), isBackground: isBackground);
+-        },
+-        onDismiss: () {
+-          entry.remove();
+-          _paletteEntry = null;
+-        },
+-      ),
++    _applyColorHex(
++      picked.a == 0 ? '' : _colorToHex(picked),
++      isBackground: isBackground,
+     );
+-    _paletteEntry = entry;
+-    Overlay.of(context).insert(entry);
+   }
+ 
+   void _applyColorHex(String hex, {required bool isBackground}) {
+@@ -419,7 +493,7 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
+     widget.ops.applyAttributes(attrs);
+   }
+ 
+-  Future<void> _promptLink(BuildContext context) async {
++  Future<void> _promptLink() async {
+     final sel = widget.controller.selection;
+     if (sel is! ExpandedSelection) return;
+     String initial = '';
+@@ -441,43 +515,46 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
+         cursor = end;
+       }
+     }
+-    final controller = TextEditingController(text: initial);
+-    final theme = BlockEditorThemeData.fromContext(context);
+-    final url = await showDialog<String>(
++    final url = await _popup<String>(
++      _linkKey,
++      SlashCommandMenu.preferredWidth,
++      (ctx) => ReferenceEditor(
++        type: BlockTypes.link,
++        inlineTarget: initial,
++        onCancel: () => Navigator.of(ctx).pop(),
++        onRemove: () => Navigator.of(ctx).pop(''),
++        onFragment: (target) => Navigator.of(ctx).pop(target),
++        onAccept: (ref) => Navigator.of(ctx).pop(ref.target),
++      ),
++    );
++    if (url == null || !mounted || widget.controller.selection != sel) return;
++    widget.ops.applyLink(url.isEmpty ? null : url);
++  }
++
++  Future<void> _more(List<_ToolbarButton> hidden) async {
++    final selection = widget.controller.selection;
++    final button = _bounds(_moreKey);
++    final pane = widget.boundsKey == null ? null : _bounds(widget.boundsKey);
++    // The shared menu nudges its origin eight pixels to the right.
++    final x = pane == null
++        ? button.left
++        : button.left.clamp(pane.left, math.max(pane.left, pane.right - 200));
++    final action = await showBlockEditorDropdown<_ToolbarButton>(
+       context: context,
+-      builder: (ctx) {
+-        return AlertDialog(
+-          backgroundColor: theme.popover,
+-          title: Text('Add link', style: theme.smallStyle),
+-          content: TextField(
+-            controller: controller,
+-            autofocus: true,
+-            decoration: InputDecoration(
+-              hintText: 'https://…',
+-              hintStyle: theme.mutedStyle,
+-            ),
+-            style: theme.paragraphStyle.copyWith(fontSize: 14),
+-            onSubmitted: (value) => Navigator.of(ctx).pop(value.trim()),
++      globalPosition: Offset(x.toDouble(), button.bottom),
++      options: [
++        for (final item in hidden)
++          BlockEditorMenuOption(
++            value: item,
++            label: item.label,
++            leading: Icon(item.icon, size: 15),
++            selected: item.state == _AttributeState.active,
+           ),
+-          actions: [
+-            TextButton(
+-              onPressed: () => Navigator.of(ctx).pop(),
+-              child: Text('Cancel', style: theme.mutedStyle),
+-            ),
+-            TextButton(
+-              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+-              child: Text(
+-                'Apply',
+-                style: theme.smallStyle.copyWith(color: theme.primary),
+-              ),
+-            ),
+-          ],
+-        );
+-      },
++      ],
+     );
+-    controller.dispose();
+-    if (url == null || url.isEmpty || !mounted) return;
+-    widget.ops.applyLink(url);
++    if (!mounted || widget.controller.selection != selection) return;
++    widget.editorFocusNode?.requestFocus();
++    action?.onPressed();
+   }
+ 
+   @override
+@@ -488,108 +565,106 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
+     final attrs = _SelectionAttributes.resolve(sel, widget.controller.document);
+     final editorTheme = BlockEditorThemeData.fromContext(context);
+ 
+-    Widget group(List<Widget> children) {
+-      return Row(
+-        mainAxisSize: MainAxisSize.min,
+-        children: [
+-          for (var i = 0; i < children.length; i++) ...[
+-            if (i > 0) const SizedBox(width: 1),
+-            children[i],
+-          ],
+-        ],
+-      );
+-    }
+-
+-    Widget divider() {
+-      return Padding(
+-        padding: const EdgeInsets.symmetric(horizontal: 4),
+-        child: SizedBox(
+-          height: 16,
+-          child: VerticalDivider(
+-            width: 1,
+-            thickness: 1,
+-            color: editorTheme.border.withValues(alpha: 0.85),
+-          ),
++    final actions = [
++      _ToolbarButton(
++        icon: Icons.format_bold,
++        label: 'Bold',
++        state: attrs.bold,
++        onPressed: widget.ops.applyBold,
++      ),
++      _ToolbarButton(
++        icon: Icons.format_italic,
++        label: 'Italic',
++        state: attrs.italic,
++        onPressed: widget.ops.applyItalic,
++      ),
++      if (!widget.markdownOnly)
++        _ToolbarButton(
++          icon: Icons.format_underline,
++          label: 'Underline',
++          state: attrs.underline,
++          onPressed: widget.ops.applyUnderline,
+         ),
+-      );
+-    }
+-
+-    return IconTheme(
+-      data: IconThemeData(color: editorTheme.foreground, size: 15),
+-      child: Row(
+-        mainAxisAlignment: widget.mainAxisAlignment,
+-        mainAxisSize: widget.mainAxisSize,
+-        children: [
+-          group([
+-            _ToolbarButton(
+-              icon: Icons.format_bold,
+-              label: 'Bold',
+-              state: attrs.bold,
+-              onPressed: widget.ops.applyBold,
+-            ),
+-            _ToolbarButton(
+-              icon: Icons.format_italic,
+-              label: 'Italic',
+-              state: attrs.italic,
+-              onPressed: widget.ops.applyItalic,
+-            ),
+-            _ToolbarButton(
+-              icon: Icons.format_underline,
+-              label: 'Underline',
+-              state: attrs.underline,
+-              onPressed: widget.ops.applyUnderline,
+-            ),
+-            _ToolbarButton(
+-              icon: Icons.format_strikethrough,
+-              label: 'Strikethrough',
+-              state: attrs.strikethrough,
+-              onPressed: widget.ops.applyStrikethrough,
+-            ),
+-          ]),
+-          divider(),
+-          group([
+-            _ToolbarButton(
+-              icon: Icons.code,
+-              label: 'Inline code',
+-              state: attrs.inlineCode,
+-              onPressed: widget.ops.applyInlineCode,
+-            ),
+-            _ToolbarButton(
+-              icon: Icons.highlight,
+-              label: 'Highlight',
+-              state: attrs.highlight,
+-              onPressed: widget.ops.applyHighlight,
+-            ),
+-            _ToolbarButton(
+-              icon: Icons.link,
+-              label: 'Link',
+-              state: attrs.link,
+-              onPressed: () => _promptLink(context),
+-            ),
+-          ]),
+-          divider(),
+-          group([
+-            _ToolbarButton(
+-              icon: Icons.format_color_text,
+-              label: 'Text color',
+-              state: attrs.textColor,
+-              onPressed: () => _handleColorButton(isBackground: false),
+-            ),
+-            _ToolbarButton(
+-              icon: Icons.format_color_fill,
+-              label: 'Background color',
+-              state: attrs.backgroundColor,
+-              onPressed: () => _handleColorButton(isBackground: true),
+-            ),
+-          ]),
+-        ],
++      _ToolbarButton(
++        icon: Icons.format_strikethrough,
++        label: 'Strikethrough',
++        state: attrs.strikethrough,
++        onPressed: widget.ops.applyStrikethrough,
+       ),
++      _ToolbarButton(
++        icon: Icons.code,
++        label: 'Inline code',
++        state: attrs.inlineCode,
++        onPressed: widget.ops.applyInlineCode,
++      ),
++      _ToolbarButton(
++        icon: Icons.highlight,
++        label: 'Highlight',
++        state: attrs.highlight,
++        onPressed: widget.ops.applyHighlight,
++      ),
++      _ToolbarButton(
++        key: _linkKey,
++        icon: Icons.link,
++        label: 'Link',
++        state: attrs.link,
++        onPressed: _promptLink,
++      ),
++      if (!widget.markdownOnly) ...[
++        _ToolbarButton(
++          key: _textKey,
++          icon: Icons.format_color_text,
++          label: 'Text color',
++          state: attrs.textColor,
++          onPressed: () => _handleColorButton(isBackground: false),
++        ),
++        _ToolbarButton(
++          key: _backgroundKey,
++          icon: Icons.format_color_fill,
++          label: 'Background color',
++          state: attrs.backgroundColor,
++          onPressed: () => _handleColorButton(isBackground: true),
++        ),
++      ],
++    ];
++    return LayoutBuilder(
++      builder: (context, constraints) {
++        final slots = constraints.hasBoundedWidth
++            ? ((constraints.maxWidth + 1) / 29).floor()
++            : actions.length;
++        final more = slots < actions.length;
++        final visible = more ? math.max(0, slots - 1) : actions.length;
++        return IconTheme(
++          data: IconThemeData(color: editorTheme.foreground, size: 15),
++          child: Row(
++            mainAxisAlignment: widget.mainAxisAlignment,
++            mainAxisSize: widget.mainAxisSize,
++            children: [
++              for (final item in actions.take(visible)) ...[
++                item,
++                if (more || item != actions.last) const SizedBox(width: 1),
++              ],
++              if (more)
++                Flexible(
++                  child: _ToolbarButton(
++                    key: _moreKey,
++                    icon: Icons.more_horiz,
++                    label: 'More formatting',
++                    state: _AttributeState.inactive,
++                    onPressed: () => _more(actions.skip(visible).toList()),
++                  ),
++                ),
++            ],
++          ),
++        );
++      },
+     );
+   }
+ }
+ 
+ class _ToolbarButton extends StatefulWidget {
+   const _ToolbarButton({
++    super.key,
+     required this.icon,
+     required this.label,
+     required this.state,
+@@ -665,129 +740,112 @@ class _PalettePopover extends StatelessWidget {
+   const _PalettePopover({
+     required this.currentHex,
+     required this.onColorSelected,
+-    required this.onDismiss,
+   });
+ 
+   final String? currentHex;
+-  final void Function(Color) onColorSelected;
+-  final VoidCallback onDismiss;
++  final ValueChanged<Color> onColorSelected;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final editorTheme = BlockEditorThemeData.fromContext(context);
+-    return GestureDetector(
+-      onTap: onDismiss,
+-      behavior: HitTestBehavior.opaque,
+-      child: Stack(
+-        children: [
+-          const Positioned.fill(child: ColoredBox(color: Color(0x00000000))),
+-          Center(
+-            child: GestureDetector(
+-              onTap: () {},
+-              child: DecoratedBox(
+-                decoration: BoxDecoration(
+-                  color: editorTheme.popover,
+-                  borderRadius: BorderRadius.circular(editorTheme.radiusMd),
+-                  border: Border.all(
+-                    color: editorTheme.border.withValues(alpha: 0.9),
+-                  ),
+-                  boxShadow: [
+-                    BoxShadow(
+-                      color: editorTheme.foreground.withValues(alpha: 0.1),
+-                      blurRadius: 18,
+-                      offset: const Offset(0, 8),
+-                    ),
+-                  ],
+-                ),
+-                child: Padding(
+-                  padding: const EdgeInsets.all(10),
+-                  child: SizedBox(
+-                    width: 168,
+-                    child: Wrap(
+-                      spacing: 6,
+-                      runSpacing: 6,
+-                      children: [
+-                        ..._kPaletteColors.map(
+-                          (color) => _Swatch(
+-                            color: color,
+-                            isSelected: currentHex == _colorToHex(color),
+-                            editorTheme: editorTheme,
+-                            onTap: () => onColorSelected(color),
+-                          ),
+-                        ),
+-                        _Swatch(
+-                          color: Colors.transparent,
+-                          isSelected: currentHex == null,
+-                          editorTheme: editorTheme,
+-                          onTap: () => onColorSelected(Colors.transparent),
+-                          isClear: true,
+-                        ),
+-                      ],
+-                    ),
++    const names = [
++      'Ink',
++      'Slate',
++      'White',
++      'Red',
++      'Orange',
++      'Yellow',
++      'Green',
++      'Cyan',
++      'Blue',
++      'Violet',
++      'Pink',
++      'Amber',
++    ];
++    final theme = BlockEditorThemeData.fromContext(context);
++    return Material(
++      type: MaterialType.transparency,
++      child: SingleChildScrollView(
++        padding: const EdgeInsets.all(8),
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Wrap(
++              spacing: 2,
++              runSpacing: 2,
++              children: [
++                for (final (i, color) in _kPaletteColors.indexed)
++                  _Swatch(
++                    color: color,
++                    label: names[i],
++                    selected: currentHex == _colorToHex(color),
++                    onTap: () => onColorSelected(color),
+                   ),
+-                ),
++              ],
++            ),
++            const SizedBox(height: 4),
++            TextButton.icon(
++              onPressed: () => onColorSelected(Colors.transparent),
++              icon: const Icon(Icons.format_color_reset_outlined, size: 15),
++              label: const Text('Default color'),
++              style: TextButton.styleFrom(
++                foregroundColor: theme.popoverForeground,
++                minimumSize: const Size(0, 30),
++                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+               ),
+             ),
+-          ),
+-        ],
++          ],
++        ),
+       ),
+     );
+   }
+ }
+ 
+-class _Swatch extends StatefulWidget {
++class _Swatch extends StatelessWidget {
+   const _Swatch({
++    required this.label,
+     required this.color,
+-    required this.isSelected,
+-    required this.editorTheme,
++    required this.selected,
+     required this.onTap,
+-    this.isClear = false,
+   });
+ 
++  final String label;
+   final Color color;
+-  final bool isSelected;
+-  final BlockEditorThemeData editorTheme;
++  final bool selected;
+   final VoidCallback onTap;
+-  final bool isClear;
+-
+-  @override
+-  State<_Swatch> createState() => _SwatchState();
+-}
+-
+-class _SwatchState extends State<_Swatch> {
+-  bool _hovered = false;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    return MouseRegion(
+-      cursor: SystemMouseCursors.click,
+-      onEnter: (_) => setState(() => _hovered = true),
+-      onExit: (_) => setState(() => _hovered = false),
+-      child: GestureDetector(
+-        onTap: widget.onTap,
+-        child: AnimatedContainer(
+-          width: 24,
+-          height: 24,
+-          duration: const Duration(milliseconds: 100),
+-          decoration: BoxDecoration(
+-            color: widget.isClear ? widget.editorTheme.muted : widget.color,
+-            border: Border.all(
+-              color: widget.isSelected
+-                  ? widget.editorTheme.ring
+-                  : widget.editorTheme.border.withValues(
+-                      alpha: _hovered ? 1 : 0.75,
+-                    ),
+-              width: widget.isSelected ? 2 : 1,
++    final theme = BlockEditorThemeData.fromContext(context);
++    return BlockEditorTooltip(
++      message: label,
++      child: Semantics(
++        label: label,
++        selected: selected,
++        button: true,
++        child: InkWell(
++          onTap: onTap,
++          borderRadius: BorderRadius.circular(5),
++          child: Padding(
++            padding: const EdgeInsets.all(3),
++            child: Container(
++              width: 22,
++              height: 22,
++              decoration: BoxDecoration(
++                color: color,
++                borderRadius: BorderRadius.circular(4),
++                border: Border.all(color: selected ? theme.ring : theme.border),
++              ),
++              child: selected
++                  ? Icon(
++                      Icons.check,
++                      size: 14,
++                      color: color.computeLuminance() > .4
++                          ? Colors.black
++                          : Colors.white,
++                    )
++                  : null,
+             ),
+-            borderRadius: BorderRadius.circular(widget.editorTheme.radiusSm),
+           ),
+-          child: widget.isClear
+-              ? Icon(
+-                  Icons.format_color_reset_outlined,
+-                  size: 13,
+-                  color: widget.editorTheme.mutedForeground,
+-                )
+-              : null,
+         ),
+       ),
+     );
+diff --git a/packages/block_editor/lib/src/rendering/reference_card.dart b/packages/block_editor/lib/src/rendering/reference_card.dart
+index 953a153..954175c 100644
+--- a/packages/block_editor/lib/src/rendering/reference_card.dart
++++ b/packages/block_editor/lib/src/rendering/reference_card.dart
+@@ -116,9 +116,7 @@ class _ReferenceCardState extends State<ReferenceCard> {
+     final openLabel = type == BlockTypes.youtube
+         ? 'Watch on YouTube'
+         : 'Open ${name.toLowerCase()}';
+-    final subtitle = _failed
+-        ? 'Could not open this destination'
+-        : target.replaceAll('%20', ' ');
++    final subtitle = target.replaceAll('%20', ' ');
+     return Container(
+       constraints: const BoxConstraints(maxWidth: 520),
+       decoration: BoxDecoration(
+@@ -149,36 +147,48 @@ class _ReferenceCardState extends State<ReferenceCard> {
+                     cursor: canOpen
+                         ? SystemMouseCursors.click
+                         : MouseCursor.defer,
+-                    child: GestureDetector(
+-                      behavior: HitTestBehavior.opaque,
+-                      onTap: canOpen ? () => _open(scope) : null,
+-                      child: Column(
+-                        crossAxisAlignment: CrossAxisAlignment.start,
+-                        mainAxisSize: MainAxisSize.min,
+-                        children: [
+-                          Text(
+-                            title,
+-                            maxLines: 1,
+-                            overflow: TextOverflow.ellipsis,
+-                            style: t.smallStyle.copyWith(
+-                              fontSize: 14,
+-                              fontWeight: FontWeight.w500,
+-                              color: t.foreground,
+-                            ),
+-                          ),
+-                          if (subtitle.isNotEmpty && subtitle != title)
++                    child: BlockEditorTooltip(
++                      message: subtitle == title ? title : '$title\n$subtitle',
++                      child: GestureDetector(
++                        behavior: HitTestBehavior.opaque,
++                        onTap: canOpen ? () => _open(scope) : null,
++                        child: Column(
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          mainAxisSize: MainAxisSize.min,
++                          children: [
+                             Text(
+-                              subtitle,
++                              title,
+                               maxLines: 1,
+                               overflow: TextOverflow.ellipsis,
+-                              style: t.xSmallStyle.copyWith(
+-                                fontSize: 12,
+-                                color: _failed
+-                                    ? t.destructive
+-                                    : t.mutedForeground,
++                              style: t.smallStyle.copyWith(
++                                fontSize: 14,
++                                fontWeight: FontWeight.w500,
++                                color: t.foreground,
+                               ),
+                             ),
+-                        ],
++                            if (subtitle.isNotEmpty && subtitle != title)
++                              Text(
++                                subtitle,
++                                maxLines: 1,
++                                overflow: TextOverflow.ellipsis,
++                                style: t.xSmallStyle.copyWith(
++                                  fontSize: 12,
++                                  color: t.mutedForeground,
++                                ),
++                              ),
++                            if (_failed)
++                              Semantics(
++                                liveRegion: true,
++                                child: Text(
++                                  'Could not open this destination',
++                                  style: t.xSmallStyle.copyWith(
++                                    fontSize: 12,
++                                    color: t.destructive,
++                                  ),
++                                ),
++                              ),
++                          ],
++                        ),
+                       ),
+                     ),
+                   ),
+diff --git a/packages/block_editor/lib/src/rendering/reference_editor.dart b/packages/block_editor/lib/src/rendering/reference_editor.dart
+index 04f97c3..a9cc2be 100644
+--- a/packages/block_editor/lib/src/rendering/reference_editor.dart
++++ b/packages/block_editor/lib/src/rendering/reference_editor.dart
+@@ -20,10 +20,18 @@ class ReferenceEditor extends StatefulWidget {
+     required this.onCancel,
+     required this.onAccept,
+     this.initial,
++    this.inlineTarget,
++    this.onRemove,
++    this.onFragment,
+     this.actions,
+   });
+   final String type;
+   final BlockNode? initial;
++
++  /// Non-null when editing the URL of a text selection. Its label is the text.
++  final String? inlineTarget;
++  final VoidCallback? onRemove;
++  final ValueChanged<String>? onFragment;
+   final BlockReferenceActions? actions;
+   final VoidCallback onCancel;
+   final ValueChanged<BlockReference> onAccept;
+@@ -33,7 +41,7 @@ class ReferenceEditor extends StatefulWidget {
+ 
+ class _ReferenceEditorState extends State<ReferenceEditor> {
+   late final _target = TextEditingController(
+-    text: widget.initial?.attributes['url'] as String?,
++    text: widget.inlineTarget ?? widget.initial?.attributes['url'] as String?,
+   );
+   late final _label = TextEditingController(
+     text:
+@@ -69,6 +77,14 @@ class _ReferenceEditorState extends State<ReferenceEditor> {
+ 
+   void _submit() {
+     if (_picking) return;
++    final target = _target.text.trim();
++    if (widget.inlineTarget != null &&
++        target.startsWith('#') &&
++        target.length > 1 &&
++        !target.contains(RegExp(r'[\s()]'))) {
++      widget.onFragment?.call(target);
++      return;
++    }
+     try {
+       widget.onAccept(
+         BlockReference.parse(widget.type, _target.text, _label.text),
+@@ -289,14 +305,14 @@ class _ReferenceEditorState extends State<ReferenceEditor> {
+                 ],
+                 const SizedBox(height: 8),
+                 OverflowBar(
+-                  alignment: _showLabel
++                  alignment: _showLabel || widget.inlineTarget != null
+                       ? MainAxisAlignment.end
+                       : MainAxisAlignment.spaceBetween,
+                   overflowAlignment: OverflowBarAlignment.end,
+                   overflowSpacing: 4,
+                   spacing: 4,
+                   children: [
+-                    if (!_showLabel)
++                    if (!_showLabel && widget.inlineTarget == null)
+                       action(
+                         labelHint,
+                         _picking
+@@ -312,9 +328,15 @@ class _ReferenceEditorState extends State<ReferenceEditor> {
+                       spacing: 4,
+                       runSpacing: 4,
+                       children: [
++                        if (widget.inlineTarget?.isNotEmpty == true)
++                          action('Remove', widget.onRemove),
+                         action('Cancel', widget.onCancel),
+                         action(
+-                          widget.initial == null ? 'Insert' : 'Save',
++                          widget.inlineTarget != null
++                              ? 'Apply'
++                              : widget.initial == null
++                              ? 'Insert'
++                              : 'Save',
+                           _picking ? null : _submit,
+                           primary: true,
+                         ),
+diff --git a/packages/block_editor/lib/src/rendering/slash_command_menu.dart b/packages/block_editor/lib/src/rendering/slash_command_menu.dart
+index 07bbd5c..ae48264 100644
+--- a/packages/block_editor/lib/src/rendering/slash_command_menu.dart
++++ b/packages/block_editor/lib/src/rendering/slash_command_menu.dart
+@@ -63,7 +63,8 @@ const _syntax = {
+   BlockTypes.math: r'$$',
+ };
+ 
+-const _icons = {
++/// Shared by insert and conversion menus.
++const blockCommandIcons = {
+   ...referenceIcons,
+   BlockTypes.paragraph: LucideIcons.type,
+   BlockTypes.todo: LucideIcons.listTodo,
+@@ -997,7 +998,7 @@ class _EntryRow extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final theme = BlockEditorThemeData.fromContext(context);
+     final foreground = theme.popoverForeground;
+-    final icon = _icons[entry.blockType];
++    final icon = blockCommandIcons[entry.blockType];
+     final title = theme.smallStyle.copyWith(
+       color: foreground,
+       fontSize: 14,
+diff --git a/packages/block_editor/lib/src/rendering/structure_block_widgets.dart b/packages/block_editor/lib/src/rendering/structure_block_widgets.dart
+index 6a8aeb4..64ff428 100644
+--- a/packages/block_editor/lib/src/rendering/structure_block_widgets.dart
++++ b/packages/block_editor/lib/src/rendering/structure_block_widgets.dart
+@@ -203,9 +203,9 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
+         crossAxisAlignment: CrossAxisAlignment.start,
+         mainAxisSize: MainAxisSize.min,
+         children: [
+-          // Inline header row — no border/background (Notion toggle).
++          // Keep the chevron next to the first line of a wrapped summary.
+           Row(
+-            crossAxisAlignment: CrossAxisAlignment.center,
++            crossAxisAlignment: CrossAxisAlignment.start,
+             children: [
+               MouseRegion(
+                 cursor: SystemMouseCursors.click,
+@@ -380,15 +380,19 @@ class TocBlockWidget extends StatelessWidget {
+     };
+   }
+ 
+-  static String slugify(String text) {
+-    final slug = text
+-        .trim()
+-        .toLowerCase()
+-        .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
+-        .replaceAll(RegExp(r'\s+'), '-')
+-        .replaceAll(RegExp(r'-+'), '-')
+-        .replaceAll(RegExp(r'^-|-$'), '');
+-    return slug.isEmpty ? 'section' : slug;
++  static String slugify(String text) => BlockMarkdownCodec.headingSlug(text);
++
++  /// Resolve only unambiguous fragments, without relying on regenerated IDs.
++  static BlockNode? uniqueHeading(BlockDocument document, String slug) {
++    BlockNode? found;
++    for (final node in document.flatten()) {
++      if (!isHeadingType(node.type)) continue;
++      final title = node.delta?.plainText.trim() ?? '';
++      if (title.isEmpty || slugify(title) != slug) continue;
++      if (found != null) return null;
++      found = node;
++    }
++    return found;
+   }
+ 
+   /// Focus + select the heading and scroll it into view.
+@@ -465,7 +469,7 @@ class TocBlockWidget extends StatelessWidget {
+           const EdgeInsets.fromLTRB(12, 10, 12, 12),
+         ),
+         child: Column(
+-          crossAxisAlignment: CrossAxisAlignment.start,
++          crossAxisAlignment: CrossAxisAlignment.stretch,
+           mainAxisSize: MainAxisSize.min,
+           children: [
+             Text(
+@@ -490,7 +494,7 @@ class TocBlockWidget extends StatelessWidget {
+               for (final entry in entries)
+                 Padding(
+                   padding: EdgeInsets.only(
+-                    left: (entry.level - 1) * 14.0,
++                    left: (entry.level - 1).clamp(0, 3) * 12.0,
+                     bottom: 4,
+                   ),
+                   // No Material ink: host chrome uses flat hover states.
+@@ -512,7 +516,7 @@ class TocBlockWidget extends StatelessWidget {
+                           entry.title,
+                           style: markdownTheme.paragraphStyle.copyWith(
+                             color: editorTheme.primary,
+-                            fontSize: 14.5 - (entry.level - 1) * 0.4,
++                            fontSize: 14,
+                             decoration: TextDecoration.underline,
+                             decorationColor: editorTheme.primary.withValues(
+                               alpha: 0.35,
+diff --git a/packages/block_editor/test/rendering/block_action_menu_test.dart b/packages/block_editor/test/rendering/block_action_menu_test.dart
+index 5cf2e4b..e0a5381 100644
+--- a/packages/block_editor/test/rendering/block_action_menu_test.dart
++++ b/packages/block_editor/test/rendering/block_action_menu_test.dart
+@@ -54,6 +54,53 @@ void mockClipboard(WidgetTester tester) {
+ }
+ 
+ void main() {
++  for (final height in [320.0, 383.0, 384.0]) {
++    testWidgets('Markdown menu stays usable in a 280 x $height pane', (
++      t,
++    ) async {
++      t.view.devicePixelRatio = 1;
++      t.view.physicalSize = Size(280, height);
++      addTearDown(t.view.reset);
++      final ctrl = _ctrl([_para('a', 'Weather in May')]);
++      addTearDown(ctrl.dispose);
++      await t.pumpWidget(
++        MaterialApp(
++          home: Scaffold(
++            body: BlockActionMenu(
++              controller: ctrl,
++              markdownOnly: true,
++              blockId: 'a',
++              globalPosition: Offset(230, height - 10),
++              onDismiss: () {},
++            ),
++          ),
++        ),
++      );
++      await t.pumpAndSettle();
++      expect(find.text('Align'), findsNothing);
++      expect(find.text('Copy link to block'), findsNothing);
++      await t.tap(find.text('Turn into'));
++      await t.pumpAndSettle();
++      expect(find.text('Back').hitTestable(), findsOneWidget);
++      await t.tap(find.text('Heading 1'));
++      await t.pumpAndSettle();
++      expect(ctrl.document.blocks.single.type, BlockTypes.heading1);
++      expect(t.takeException(), isNull);
++    });
++  }
++  test('Heading links resolve after reopen and reject duplicate slugs', () {
++    for (final name in ['Winter garden', '東京', 'План']) {
++      final slug = TocBlockWidget.slugify(name);
++      final document = BlockMarkdownCodec.decode('Above\n\n# $name\n');
++      expect(
++        TocBlockWidget.uniqueHeading(document, slug)?.delta?.plainText,
++        name,
++      );
++      final duplicate = BlockMarkdownCodec.decode('# $name\n\n## $name\n');
++      expect(TocBlockWidget.uniqueHeading(duplicate, slug), isNull);
++    }
++  });
++
+   group('BlockActionMenu — renders', () {
+     testWidgets('shows all block action labels', (tester) async {
+       final ctrl = _ctrl([_para('a', 'hello'), _para('b', 'world')]);
+diff --git a/packages/block_editor/test/rendering/formatting_toolbar_test.dart b/packages/block_editor/test/rendering/formatting_toolbar_test.dart
+index af9e5ce..703f3e1 100644
+--- a/packages/block_editor/test/rendering/formatting_toolbar_test.dart
++++ b/packages/block_editor/test/rendering/formatting_toolbar_test.dart
+@@ -32,6 +32,58 @@ void _expand(BlockController ctrl, String id, int start, int end) {
+ }
+ 
+ void main() {
++  for (final background in [false, true]) {
++    testWidgets(
++      'Default clears only the selected color (background $background)',
++      (t) async {
++        final c = _ctrl([
++          _para(
++            'a',
++            'hello',
++            attrs: const InlineAttributes(
++              bold: true,
++              color: '#dc2626',
++              backgroundColor: '#64748b',
++            ),
++          ),
++        ]);
++        addTearDown(c.dispose);
++        _expand(c, 'a', 1, 4);
++        await t.pumpWidget(
++          MaterialApp(
++            home: Scaffold(
++              body: FormattingToolbarControls(
++                controller: c,
++                ops: EditorEditingOperations(c),
++              ),
++            ),
++          ),
++        );
++        await t.tap(
++          find.byIcon(
++            background ? Icons.format_color_fill : Icons.format_color_text,
++          ),
++        );
++        await t.pumpAndSettle();
++        await t.tap(find.text('Default color'));
++        await t.pumpAndSettle();
++        TextDelta delta() => c.document.blocks.single.delta!;
++        final middle = delta().ops[1] as TextOp;
++        expect(middle.text, 'ell');
++        expect(middle.attributes.bold, isTrue);
++        expect(middle.attributes.color, background ? '#dc2626' : null);
++        expect(
++          middle.attributes.backgroundColor,
++          background ? null : '#64748b',
++        );
++        expect((delta().ops.first as TextOp).attributes.color, '#dc2626');
++        c.undo();
++        expect(delta().ops.length, 1);
++        c.redo();
++        expect(delta().ops.length, 3);
++      },
++    );
++  }
+   group('FormattingToolbar — renders when ExpandedSelection is active', () {
+     testWidgets('toolbar is present with expanded selection', (tester) async {
+       final ctrl = _ctrl([_para('a', 'hello world')]);
+diff --git a/packages/block_editor/test/rendering/goldens/plan_document_surface.png b/packages/block_editor/test/rendering/goldens/plan_document_surface.png
+index 8366a18..9a82f24 100644
+Binary files a/packages/block_editor/test/rendering/goldens/plan_document_surface.png and b/packages/block_editor/test/rendering/goldens/plan_document_surface.png differ
+diff --git a/plan.md b/plan.md
+index b5fd898..d248f5e 100644
+--- a/plan.md
++++ b/plan.md
+@@ -1,5 +1,8 @@
+ # VT-114 Markdown file typography
+ 
++- [x] Match the file toolbar and action menu to Markdown persistence. Verify selection popups, both color resets, heading identity and narrow or short panes.
++- [x] Check code, diagram, math, table, outline, disclosure, callout and reference presentation against the native app.
++
+ - [x] Keep insert and edit popups compact, preserve their anchor in a narrow pane and check optional text with keyboard navigation.
+ 
+ - [x] Collect destinations before confirming Link, Image, Video, File and YouTube. Preserve editable cards across Markdown reloads and focus the first body cell of a new table.

@@ -203,9 +203,9 @@ class _ToggleBlockWidgetState extends State<ToggleBlockWidget> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Inline header row — no border/background (Notion toggle).
+          // Keep the chevron next to the first line of a wrapped summary.
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               MouseRegion(
                 cursor: SystemMouseCursors.click,
@@ -380,15 +380,19 @@ class TocBlockWidget extends StatelessWidget {
     };
   }
 
-  static String slugify(String text) {
-    final slug = text
-        .trim()
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
-        .replaceAll(RegExp(r'\s+'), '-')
-        .replaceAll(RegExp(r'-+'), '-')
-        .replaceAll(RegExp(r'^-|-$'), '');
-    return slug.isEmpty ? 'section' : slug;
+  static String slugify(String text) => BlockMarkdownCodec.headingSlug(text);
+
+  /// Resolve only unambiguous fragments, without relying on regenerated IDs.
+  static BlockNode? uniqueHeading(BlockDocument document, String slug) {
+    BlockNode? found;
+    for (final node in document.flatten()) {
+      if (!isHeadingType(node.type)) continue;
+      final title = node.delta?.plainText.trim() ?? '';
+      if (title.isEmpty || slugify(title) != slug) continue;
+      if (found != null) return null;
+      found = node;
+    }
+    return found;
   }
 
   /// Focus + select the heading and scroll it into view.
@@ -465,7 +469,7 @@ class TocBlockWidget extends StatelessWidget {
           const EdgeInsets.fromLTRB(12, 10, 12, 12),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
@@ -490,7 +494,7 @@ class TocBlockWidget extends StatelessWidget {
               for (final entry in entries)
                 Padding(
                   padding: EdgeInsets.only(
-                    left: (entry.level - 1) * 14.0,
+                    left: (entry.level - 1).clamp(0, 3) * 12.0,
                     bottom: 4,
                   ),
                   // No Material ink: host chrome uses flat hover states.
@@ -512,7 +516,7 @@ class TocBlockWidget extends StatelessWidget {
                           entry.title,
                           style: markdownTheme.paragraphStyle.copyWith(
                             color: editorTheme.primary,
-                            fontSize: 14.5 - (entry.level - 1) * 0.4,
+                            fontSize: 14,
                             decoration: TextDecoration.underline,
                             decorationColor: editorTheme.primary.withValues(
                               alpha: 0.35,

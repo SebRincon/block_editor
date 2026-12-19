@@ -26,6 +26,7 @@ class BlockDragHandle extends StatefulWidget {
     this.onActionMenuRequested,
     this.onAddBlockRequested,
     this.showAddBlockButton = false,
+    this.compact = false,
   });
 
   /// The current index of this block in the root block list.
@@ -58,6 +59,9 @@ class BlockDragHandle extends StatefulWidget {
   /// Whether to render the inline add-block button next to the drag handle.
   final bool showAddBlockButton;
 
+  /// A single 20 px grip in the host's reserved narrow-page gutter.
+  final bool compact;
+
   @override
   State<BlockDragHandle> createState() => _BlockDragHandleState();
 }
@@ -79,7 +83,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
             : mediaWidth;
         final tooNarrow = availableWidth < 600;
 
-        if (widget.readOnly || tooNarrow) {
+        if (widget.readOnly || (tooNarrow && !widget.compact)) {
           return widget.child;
         }
 
@@ -91,7 +95,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (widget.showAddBlockButton) ...[
+                if (widget.showAddBlockButton && !widget.compact) ...[
                   BlockEditorTooltip(
                     message: 'Add block below',
                     waitDuration: const Duration(milliseconds: 650),
@@ -109,6 +113,7 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
                     data: widget.blockId,
                     feedback: widget.feedbackWidget,
                     child: _BlockControlButton(
+                      compact: widget.compact,
                       icon: Icons.drag_indicator,
                       onTapUp: widget.onActionMenuRequested != null
                           ? (details) => widget.onActionMenuRequested!(
@@ -132,7 +137,11 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: widget.showAddBlockButton ? 50 : 26,
+                width: widget.compact
+                    ? 20
+                    : widget.showAddBlockButton
+                    ? 50
+                    : 26,
                 child: Padding(
                   padding: const EdgeInsets.only(top: 1),
                   child: controls,
@@ -148,8 +157,14 @@ class _BlockDragHandleState extends State<BlockDragHandle> {
 }
 
 class _BlockControlButton extends StatelessWidget {
-  const _BlockControlButton({required this.icon, this.onTap, this.onTapUp});
+  const _BlockControlButton({
+    this.compact = false,
+    required this.icon,
+    this.onTap,
+    this.onTapUp,
+  });
 
+  final bool compact;
   final IconData icon;
   final VoidCallback? onTap;
   final GestureTapUpCallback? onTapUp;
@@ -168,7 +183,7 @@ class _BlockControlButton extends StatelessWidget {
           border: Border.all(color: editorTheme.border.withValues(alpha: 0.75)),
         ),
         child: SizedBox.square(
-          dimension: 22,
+          dimension: compact ? 20 : 22,
           child: Icon(icon, size: 14, color: editorTheme.mutedForeground),
         ),
       ),

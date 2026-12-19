@@ -1,5 +1,14 @@
 # VT-114 Markdown file typography
 
+- [x] Match the file toolbar and action menu to Markdown persistence. Verify selection popups, both color resets, heading identity and narrow or short panes.
+- [x] Check code, diagram, math, table, outline, disclosure, callout and reference presentation against the native app.
+
+- [x] Keep insert and edit popups compact, preserve their anchor in a narrow pane and check optional text with keyboard navigation.
+
+- [x] Collect destinations before confirming Link, Image, Video, File and YouTube. Preserve editable cards across Markdown reloads and focus the first body cell of a new table.
+
+- [x] Make the slash menu easier to scan, anchor it beside the typed slash and verify insertion, conversion and keyboard selection in a split editor.
+
 - [x] Preview row and column moves in the grid and commit once on drop. Exercise unequal dimensions, cancellation and undo.
 
 - [x] Keep hover distinct from cell focus, protect neighboring text and align the tooltip surface with the editor toolbar.

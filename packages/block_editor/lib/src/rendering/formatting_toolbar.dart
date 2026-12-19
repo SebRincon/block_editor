@@ -1,6 +1,8 @@
 library;
 
-import 'dart:async';
+import 'dart:math' as math;
+
+import 'reference_editor.dart';
 
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
@@ -189,6 +191,7 @@ class FormattingToolbar extends StatefulWidget {
     required this.editorKey,
     required this.toolbarBreakpoint,
     required this.availableWidth,
+    this.markdownOnly = false,
     this.onColorPickerRequested,
   });
 
@@ -197,6 +200,9 @@ class FormattingToolbar extends StatefulWidget {
 
   /// The editing operations delegate used to apply inline formatting.
   final EditorEditingOperations ops;
+
+  /// Hide formatting without a portable Markdown representation.
+  final bool markdownOnly;
 
   /// The [GlobalKey] of the anchor block widget for wide-screen positioning.
   final GlobalKey? anchorKey;
@@ -300,6 +306,7 @@ class _FormattingToolbarState extends State<FormattingToolbar> {
           child: FormattingToolbarControls(
             controller: widget.controller,
             ops: widget.ops,
+            markdownOnly: widget.markdownOnly,
             onColorPickerRequested: widget.onColorPickerRequested,
             mainAxisAlignment: MainAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -321,7 +328,11 @@ class FormattingToolbarControls extends StatefulWidget {
     super.key,
     required this.controller,
     required this.ops,
+    this.markdownOnly = false,
     this.onColorPickerRequested,
+    this.editorFocusNode,
+    this.boundsKey,
+    this.selectionAnchor,
     this.mainAxisAlignment = MainAxisAlignment.spaceEvenly,
     this.mainAxisSize = MainAxisSize.max,
   });
@@ -332,11 +343,23 @@ class FormattingToolbarControls extends StatefulWidget {
   /// The editing operations delegate used to apply inline formatting.
   final EditorEditingOperations ops;
 
+  /// Hide formatting without a portable Markdown representation.
+  final bool markdownOnly;
+
   /// Optional callback for custom color pickers.
   final Future<Color?> Function(Color? currentColor)? onColorPickerRequested;
 
   /// How controls are distributed along the row.
   final MainAxisAlignment mainAxisAlignment;
+
+  /// Return keyboard input to the host document after a popover closes.
+  final FocusNode? editorFocusNode;
+
+  /// The host pane's toolbar, when the controls are pinned.
+  final GlobalKey? boundsKey;
+
+  /// Measure the text on demand, only when opening an inline editor.
+  final Rect? Function()? selectionAnchor;
 
   /// Whether the row should consume all horizontal space or shrink-wrap.
   final MainAxisSize mainAxisSize;
@@ -347,13 +370,78 @@ class FormattingToolbarControls extends StatefulWidget {
 }
 
 class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
-  OverlayEntry? _paletteEntry;
+  final _textKey = GlobalKey();
+  final _backgroundKey = GlobalKey();
+  final _linkKey = GlobalKey();
+  final _moreKey = GlobalKey();
 
-  @override
-  void dispose() {
-    _paletteEntry?.remove();
-    _paletteEntry = null;
-    super.dispose();
+  Rect _bounds(GlobalKey? key) {
+    final box =
+        (key?.currentContext ?? context).findRenderObject()! as RenderBox;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  Future<T?> _popup<T>(
+    GlobalKey key,
+    double width,
+    WidgetBuilder builder,
+  ) async {
+    final pane = widget.boundsKey == null ? null : _bounds(widget.boundsKey);
+    final selection = key == _linkKey ? widget.selectionAnchor?.call() : null;
+    final anchor =
+        selection != null &&
+            selection.top >= (pane?.bottom ?? 0) &&
+            selection.bottom + 130 < MediaQuery.sizeOf(context).height
+        ? selection
+        : _bounds(key);
+    final value = await showGeneralDialog<T>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Cancel',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 90),
+      pageBuilder: (ctx, _, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final left = math.max(8.0, (pane?.left ?? 0.0) + 8.0);
+          final right =
+              math.min(constraints.maxWidth, pane?.right ?? double.infinity) -
+              8;
+          final w = math.min(width, math.max(0.0, right - left));
+          final x =
+              (anchor == selection ? anchor.left : anchor.center.dx - w / 2)
+                  .clamp(left, math.max(left, right - w));
+          final above =
+              anchor.bottom + 140 > constraints.maxHeight && anchor.top > 150;
+          return Stack(
+            children: [
+              Positioned(
+                left: x.toDouble(),
+                width: w,
+                top: above ? null : anchor.bottom + 8,
+                bottom: above ? constraints.maxHeight - anchor.top + 8 : null,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: math.max(
+                      0.0,
+                      (above
+                              ? anchor.top
+                              : constraints.maxHeight - anchor.bottom) -
+                          16,
+                    ),
+                  ),
+                  child: BlockEditorPopupSurface(
+                    elevated: true,
+                    child: builder(ctx),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (mounted) widget.editorFocusNode?.requestFocus();
+    return value;
   }
 
   Future<void> _handleColorButton({required bool isBackground}) async {
@@ -366,8 +454,10 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
 
     String? currentHex;
     if (node?.delta != null) {
+      var offset = 0;
       for (final op in node!.delta!.ops) {
-        if (op is TextOp) {
+        offset += op is TextOp ? op.text.length : 1;
+        if (op is TextOp && offset > resolved.start.offset) {
           currentHex = isBackground
               ? op.attributes.backgroundColor
               : op.attributes.color;
@@ -376,40 +466,24 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
       }
     }
 
-    if (widget.onColorPickerRequested != null) {
-      final picked = await widget.onColorPickerRequested!(
-        _hexToColor(currentHex),
-      );
-      if (picked != null && mounted) {
-        _applyColorHex(_colorToHex(picked), isBackground: isBackground);
-      }
+    final picker = widget.onColorPickerRequested;
+    final picked = picker != null
+        ? await picker(_hexToColor(currentHex))
+        : await _popup<Color>(
+            isBackground ? _backgroundKey : _textKey,
+            196,
+            (ctx) => _PalettePopover(
+              currentHex: currentHex,
+              onColorSelected: (value) => Navigator.of(ctx).pop(value),
+            ),
+          );
+    if (picked == null || !mounted || widget.controller.selection != sel) {
       return;
     }
-
-    if (!mounted) return;
-    _showPalette(currentHex: currentHex, isBackground: isBackground);
-  }
-
-  void _showPalette({required String? currentHex, required bool isBackground}) {
-    _paletteEntry?.remove();
-    _paletteEntry = null;
-    late OverlayEntry entry;
-    entry = OverlayEntry(
-      builder: (_) => _PalettePopover(
-        currentHex: currentHex,
-        onColorSelected: (color) {
-          entry.remove();
-          _paletteEntry = null;
-          _applyColorHex(_colorToHex(color), isBackground: isBackground);
-        },
-        onDismiss: () {
-          entry.remove();
-          _paletteEntry = null;
-        },
-      ),
+    _applyColorHex(
+      picked.a == 0 ? '' : _colorToHex(picked),
+      isBackground: isBackground,
     );
-    _paletteEntry = entry;
-    Overlay.of(context).insert(entry);
   }
 
   void _applyColorHex(String hex, {required bool isBackground}) {
@@ -419,7 +493,7 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
     widget.ops.applyAttributes(attrs);
   }
 
-  Future<void> _promptLink(BuildContext context) async {
+  Future<void> _promptLink() async {
     final sel = widget.controller.selection;
     if (sel is! ExpandedSelection) return;
     String initial = '';
@@ -441,43 +515,46 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
         cursor = end;
       }
     }
-    final controller = TextEditingController(text: initial);
-    final theme = BlockEditorThemeData.fromContext(context);
-    final url = await showDialog<String>(
-      context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: theme.popover,
-          title: Text('Add link', style: theme.smallStyle),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(
-              hintText: 'https://…',
-              hintStyle: theme.mutedStyle,
-            ),
-            style: theme.paragraphStyle.copyWith(fontSize: 14),
-            onSubmitted: (value) => Navigator.of(ctx).pop(value.trim()),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel', style: theme.mutedStyle),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-              child: Text(
-                'Apply',
-                style: theme.smallStyle.copyWith(color: theme.primary),
-              ),
-            ),
-          ],
-        );
-      },
+    final url = await _popup<String>(
+      _linkKey,
+      SlashCommandMenu.preferredWidth,
+      (ctx) => ReferenceEditor(
+        type: BlockTypes.link,
+        inlineTarget: initial,
+        onCancel: () => Navigator.of(ctx).pop(),
+        onRemove: () => Navigator.of(ctx).pop(''),
+        onFragment: (target) => Navigator.of(ctx).pop(target),
+        onAccept: (ref) => Navigator.of(ctx).pop(ref.target),
+      ),
     );
-    controller.dispose();
-    if (url == null || url.isEmpty || !mounted) return;
-    widget.ops.applyLink(url);
+    if (url == null || !mounted || widget.controller.selection != sel) return;
+    widget.ops.applyLink(url.isEmpty ? null : url);
+  }
+
+  Future<void> _more(List<_ToolbarButton> hidden) async {
+    final selection = widget.controller.selection;
+    final button = _bounds(_moreKey);
+    final pane = widget.boundsKey == null ? null : _bounds(widget.boundsKey);
+    // The shared menu nudges its origin eight pixels to the right.
+    final x = pane == null
+        ? button.left
+        : button.left.clamp(pane.left, math.max(pane.left, pane.right - 200));
+    final action = await showBlockEditorDropdown<_ToolbarButton>(
+      context: context,
+      globalPosition: Offset(x.toDouble(), button.bottom),
+      options: [
+        for (final item in hidden)
+          BlockEditorMenuOption(
+            value: item,
+            label: item.label,
+            leading: Icon(item.icon, size: 15),
+            selected: item.state == _AttributeState.active,
+          ),
+      ],
+    );
+    if (!mounted || widget.controller.selection != selection) return;
+    widget.editorFocusNode?.requestFocus();
+    action?.onPressed();
   }
 
   @override
@@ -488,108 +565,106 @@ class _FormattingToolbarControlsState extends State<FormattingToolbarControls> {
     final attrs = _SelectionAttributes.resolve(sel, widget.controller.document);
     final editorTheme = BlockEditorThemeData.fromContext(context);
 
-    Widget group(List<Widget> children) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < children.length; i++) ...[
-            if (i > 0) const SizedBox(width: 1),
-            children[i],
-          ],
-        ],
-      );
-    }
-
-    Widget divider() {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: SizedBox(
-          height: 16,
-          child: VerticalDivider(
-            width: 1,
-            thickness: 1,
-            color: editorTheme.border.withValues(alpha: 0.85),
-          ),
-        ),
-      );
-    }
-
-    return IconTheme(
-      data: IconThemeData(color: editorTheme.foreground, size: 15),
-      child: Row(
-        mainAxisAlignment: widget.mainAxisAlignment,
-        mainAxisSize: widget.mainAxisSize,
-        children: [
-          group([
-            _ToolbarButton(
-              icon: Icons.format_bold,
-              label: 'Bold',
-              state: attrs.bold,
-              onPressed: widget.ops.applyBold,
-            ),
-            _ToolbarButton(
-              icon: Icons.format_italic,
-              label: 'Italic',
-              state: attrs.italic,
-              onPressed: widget.ops.applyItalic,
-            ),
-            _ToolbarButton(
-              icon: Icons.format_underline,
-              label: 'Underline',
-              state: attrs.underline,
-              onPressed: widget.ops.applyUnderline,
-            ),
-            _ToolbarButton(
-              icon: Icons.format_strikethrough,
-              label: 'Strikethrough',
-              state: attrs.strikethrough,
-              onPressed: widget.ops.applyStrikethrough,
-            ),
-          ]),
-          divider(),
-          group([
-            _ToolbarButton(
-              icon: Icons.code,
-              label: 'Inline code',
-              state: attrs.inlineCode,
-              onPressed: widget.ops.applyInlineCode,
-            ),
-            _ToolbarButton(
-              icon: Icons.highlight,
-              label: 'Highlight',
-              state: attrs.highlight,
-              onPressed: widget.ops.applyHighlight,
-            ),
-            _ToolbarButton(
-              icon: Icons.link,
-              label: 'Link',
-              state: attrs.link,
-              onPressed: () => _promptLink(context),
-            ),
-          ]),
-          divider(),
-          group([
-            _ToolbarButton(
-              icon: Icons.format_color_text,
-              label: 'Text color',
-              state: attrs.textColor,
-              onPressed: () => _handleColorButton(isBackground: false),
-            ),
-            _ToolbarButton(
-              icon: Icons.format_color_fill,
-              label: 'Background color',
-              state: attrs.backgroundColor,
-              onPressed: () => _handleColorButton(isBackground: true),
-            ),
-          ]),
-        ],
+    final actions = [
+      _ToolbarButton(
+        icon: Icons.format_bold,
+        label: 'Bold',
+        state: attrs.bold,
+        onPressed: widget.ops.applyBold,
       ),
+      _ToolbarButton(
+        icon: Icons.format_italic,
+        label: 'Italic',
+        state: attrs.italic,
+        onPressed: widget.ops.applyItalic,
+      ),
+      if (!widget.markdownOnly)
+        _ToolbarButton(
+          icon: Icons.format_underline,
+          label: 'Underline',
+          state: attrs.underline,
+          onPressed: widget.ops.applyUnderline,
+        ),
+      _ToolbarButton(
+        icon: Icons.format_strikethrough,
+        label: 'Strikethrough',
+        state: attrs.strikethrough,
+        onPressed: widget.ops.applyStrikethrough,
+      ),
+      _ToolbarButton(
+        icon: Icons.code,
+        label: 'Inline code',
+        state: attrs.inlineCode,
+        onPressed: widget.ops.applyInlineCode,
+      ),
+      _ToolbarButton(
+        icon: Icons.highlight,
+        label: 'Highlight',
+        state: attrs.highlight,
+        onPressed: widget.ops.applyHighlight,
+      ),
+      _ToolbarButton(
+        key: _linkKey,
+        icon: Icons.link,
+        label: 'Link',
+        state: attrs.link,
+        onPressed: _promptLink,
+      ),
+      if (!widget.markdownOnly) ...[
+        _ToolbarButton(
+          key: _textKey,
+          icon: Icons.format_color_text,
+          label: 'Text color',
+          state: attrs.textColor,
+          onPressed: () => _handleColorButton(isBackground: false),
+        ),
+        _ToolbarButton(
+          key: _backgroundKey,
+          icon: Icons.format_color_fill,
+          label: 'Background color',
+          state: attrs.backgroundColor,
+          onPressed: () => _handleColorButton(isBackground: true),
+        ),
+      ],
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final slots = constraints.hasBoundedWidth
+            ? ((constraints.maxWidth + 1) / 29).floor()
+            : actions.length;
+        final more = slots < actions.length;
+        final visible = more ? math.max(0, slots - 1) : actions.length;
+        return IconTheme(
+          data: IconThemeData(color: editorTheme.foreground, size: 15),
+          child: Row(
+            mainAxisAlignment: widget.mainAxisAlignment,
+            mainAxisSize: widget.mainAxisSize,
+            children: [
+              for (final item in actions.take(visible)) ...[
+                item,
+                if (more || item != actions.last) const SizedBox(width: 1),
+              ],
+              if (more)
+                Flexible(
+                  child: _ToolbarButton(
+                    key: _moreKey,
+                    icon: Icons.more_horiz,
+                    label: 'More formatting',
+                    state: _AttributeState.inactive,
+                    onPressed: () => _more(actions.skip(visible).toList()),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
 
 class _ToolbarButton extends StatefulWidget {
   const _ToolbarButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.state,
@@ -665,129 +740,112 @@ class _PalettePopover extends StatelessWidget {
   const _PalettePopover({
     required this.currentHex,
     required this.onColorSelected,
-    required this.onDismiss,
   });
 
   final String? currentHex;
-  final void Function(Color) onColorSelected;
-  final VoidCallback onDismiss;
+  final ValueChanged<Color> onColorSelected;
 
   @override
   Widget build(BuildContext context) {
-    final editorTheme = BlockEditorThemeData.fromContext(context);
-    return GestureDetector(
-      onTap: onDismiss,
-      behavior: HitTestBehavior.opaque,
-      child: Stack(
-        children: [
-          const Positioned.fill(child: ColoredBox(color: Color(0x00000000))),
-          Center(
-            child: GestureDetector(
-              onTap: () {},
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: editorTheme.popover,
-                  borderRadius: BorderRadius.circular(editorTheme.radiusMd),
-                  border: Border.all(
-                    color: editorTheme.border.withValues(alpha: 0.9),
+    const names = [
+      'Ink',
+      'Slate',
+      'White',
+      'Red',
+      'Orange',
+      'Yellow',
+      'Green',
+      'Cyan',
+      'Blue',
+      'Violet',
+      'Pink',
+      'Amber',
+    ];
+    final theme = BlockEditorThemeData.fromContext(context);
+    return Material(
+      type: MaterialType.transparency,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Wrap(
+              spacing: 2,
+              runSpacing: 2,
+              children: [
+                for (final (i, color) in _kPaletteColors.indexed)
+                  _Swatch(
+                    color: color,
+                    label: names[i],
+                    selected: currentHex == _colorToHex(color),
+                    onTap: () => onColorSelected(color),
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: editorTheme.foreground.withValues(alpha: 0.1),
-                      blurRadius: 18,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: SizedBox(
-                    width: 168,
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        ..._kPaletteColors.map(
-                          (color) => _Swatch(
-                            color: color,
-                            isSelected: currentHex == _colorToHex(color),
-                            editorTheme: editorTheme,
-                            onTap: () => onColorSelected(color),
-                          ),
-                        ),
-                        _Swatch(
-                          color: Colors.transparent,
-                          isSelected: currentHex == null,
-                          editorTheme: editorTheme,
-                          onTap: () => onColorSelected(Colors.transparent),
-                          isClear: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            TextButton.icon(
+              onPressed: () => onColorSelected(Colors.transparent),
+              icon: const Icon(Icons.format_color_reset_outlined, size: 15),
+              label: const Text('Default color'),
+              style: TextButton.styleFrom(
+                foregroundColor: theme.popoverForeground,
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 }
 
-class _Swatch extends StatefulWidget {
+class _Swatch extends StatelessWidget {
   const _Swatch({
+    required this.label,
     required this.color,
-    required this.isSelected,
-    required this.editorTheme,
+    required this.selected,
     required this.onTap,
-    this.isClear = false,
   });
 
+  final String label;
   final Color color;
-  final bool isSelected;
-  final BlockEditorThemeData editorTheme;
+  final bool selected;
   final VoidCallback onTap;
-  final bool isClear;
-
-  @override
-  State<_Swatch> createState() => _SwatchState();
-}
-
-class _SwatchState extends State<_Swatch> {
-  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          width: 24,
-          height: 24,
-          duration: const Duration(milliseconds: 100),
-          decoration: BoxDecoration(
-            color: widget.isClear ? widget.editorTheme.muted : widget.color,
-            border: Border.all(
-              color: widget.isSelected
-                  ? widget.editorTheme.ring
-                  : widget.editorTheme.border.withValues(
-                      alpha: _hovered ? 1 : 0.75,
-                    ),
-              width: widget.isSelected ? 2 : 1,
+    final theme = BlockEditorThemeData.fromContext(context);
+    return BlockEditorTooltip(
+      message: label,
+      child: Semantics(
+        label: label,
+        selected: selected,
+        button: true,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(5),
+          child: Padding(
+            padding: const EdgeInsets.all(3),
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: selected ? theme.ring : theme.border),
+              ),
+              child: selected
+                  ? Icon(
+                      Icons.check,
+                      size: 14,
+                      color: color.computeLuminance() > .4
+                          ? Colors.black
+                          : Colors.white,
+                    )
+                  : null,
             ),
-            borderRadius: BorderRadius.circular(widget.editorTheme.radiusSm),
           ),
-          child: widget.isClear
-              ? Icon(
-                  Icons.format_color_reset_outlined,
-                  size: 13,
-                  color: widget.editorTheme.mutedForeground,
-                )
-              : null,
         ),
       ),
     );

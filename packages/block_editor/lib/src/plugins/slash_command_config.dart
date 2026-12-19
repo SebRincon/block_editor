@@ -29,7 +29,7 @@ final class SlashCommandConfig {
   /// surfaces this entry. Defaults to `'/'`. A plugin may supply any
   /// single character, such as `'@'` for mentions or `'#'` for tags.
   ///
-  /// [description] is optional secondary text shown beneath [label].
+  /// [description] is optional search text, including comma-separated aliases.
   ///
   /// [onSelected] is called when the user confirms this entry.
   const SlashCommandConfig({
@@ -58,7 +58,7 @@ final class SlashCommandConfig {
   /// may coexist in the same registry.
   final String trigger;
 
-  /// Optional secondary text shown beneath [label].
+  /// Optional search text, including comma-separated aliases.
   final String? description;
 
   /// Called when the user confirms this slash command entry.

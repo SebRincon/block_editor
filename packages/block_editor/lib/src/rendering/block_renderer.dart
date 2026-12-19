@@ -1,5 +1,7 @@
 library;
 
+import 'reference_card.dart';
+
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
 
@@ -49,6 +51,21 @@ class BlockRenderer extends StatelessWidget {
             !node.attributes.containsKey('number')
         ? node.copyWith(attributes: {...node.attributes, 'number': number})
         : node;
+    if (BlockReference.names.containsKey(node.type)) {
+      final scope = BlockEditorScope.maybeOf(context);
+      final image = node.type == BlockTypes.image;
+      if (scope != null &&
+          (image
+              ? scope.referenceActions != null
+              : node.attributes['reference'] == true)) {
+        return ReferenceCard(
+          node: node,
+          preview: image
+              ? BlockRegistry.instance.build(resolvedNode, selection, onEvent)
+              : null,
+        );
+      }
+    }
     return BlockRegistry.instance.build(resolvedNode, selection, onEvent);
   }
 }

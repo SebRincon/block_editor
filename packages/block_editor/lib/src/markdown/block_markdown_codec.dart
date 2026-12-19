@@ -57,7 +57,32 @@ abstract final class BlockMarkdownCodec {
   static final RegExp _bulletPattern = RegExp(r'^([ \t]*)[-*+]\s+(.*)$');
   static final RegExp _numberedPattern = RegExp(r'^([ \t]*)\d+[.)]\s+(.*)$');
   static final RegExp _dividerPattern = RegExp(r'^\s{0,3}(([-*_])\s*){3,}$');
-  static final RegExp _imagePattern = RegExp(r'^!\[([^\]]*)\]\(([^)]*)\)\s*$');
+  static final RegExp _imagePattern = RegExp(
+    r'^!\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)\s*$',
+  );
+  // Only marked, standalone links are cards. Other links remain editable prose.
+  static final _referencePattern = RegExp(
+    r'^\[((?:\\.|[^\]\\])*)\]\(([^\s)]+)\) <!-- vten:(link|file|video|youtube) -->$',
+  );
+  static String _readLabel(String label) =>
+      label.replaceAllMapped(RegExp(r'\\([\\\[\]])'), (m) => m[1]!);
+  static String _writeLabel(String label) =>
+      label.replaceAllMapped(RegExp(r'[\\\[\]]'), (m) => '\\${m[0]!}');
+  static BlockNode? _reference(String line) {
+    if (!line.endsWith('-->')) return null;
+    final match = _referencePattern.firstMatch(line);
+    if (match == null) return null;
+    try {
+      return BlockReference.parse(
+        match[3]!,
+        match[2]!,
+        _readLabel(match[1]!),
+      ).toNode();
+    } on FormatException {
+      return null;
+    }
+  }
+
   static final RegExp _calloutPattern = RegExp(
     r'^\s*>\s*\[!([A-Za-z][\w-]*)\]([+-])?(?:\s+(.*))?\s*$',
   );
@@ -467,10 +492,16 @@ abstract final class BlockMarkdownCodec {
         continue;
       }
 
+      final reference = _reference(trimmed);
+      if (reference != null) {
+        addBlock(reference, index, index + 1);
+        index++;
+        continue;
+      }
       final image = _imagePattern.firstMatch(trimmed);
       if (image != null) {
         final start = index;
-        final alt = image.group(1) ?? '';
+        final alt = _readLabel(image.group(1) ?? '');
         final target = image.group(2) ?? '';
         addBlock(
           BlockNode(
@@ -784,6 +815,7 @@ abstract final class BlockMarkdownCodec {
         _numberedPattern.hasMatch(line) ||
         _dividerPattern.hasMatch(line) ||
         _imagePattern.hasMatch(trimmed) ||
+        _reference(trimmed) != null ||
         _isTableRow(line);
   }
 
@@ -982,7 +1014,7 @@ abstract final class BlockMarkdownCodec {
       if (level == 0 || level > maxLevel) continue;
       final title = candidate.delta?.plainText.trim() ?? '';
       if (title.isEmpty) continue;
-      final slug = _slugifyHeading(title);
+      final slug = headingSlug(title);
       buffer
         ..writeln()
         ..write('${'  ' * (level - 1)}- [$title](#$slug)');
@@ -990,11 +1022,13 @@ abstract final class BlockMarkdownCodec {
     return buffer.toString();
   }
 
-  static String _slugifyHeading(String text) {
+  /// Portable heading fragment. Duplicate headings require disambiguation
+  /// before a caller offers the user a permanent link.
+  static String headingSlug(String text) {
     final slug = text
         .trim()
         .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
+        .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}_\s-]', unicode: true), '')
         .replaceAll(RegExp(r'\s+'), '-')
         .replaceAll(RegExp(r'-+'), '-')
         .replaceAll(RegExp(r'^-|-$'), '');
@@ -1012,7 +1046,7 @@ abstract final class BlockMarkdownCodec {
     final path = (block.attributes['path'] as String?)?.trim() ?? '';
     // Prefer original markdown target (`url`) so relative paths round-trip.
     final target = url.isNotEmpty ? url : path;
-    return '![$alt]($target)';
+    return '![${_writeLabel(alt)}]($target)';
   }
 
   static String _encodeCalloutBlock(BlockNode block) {
@@ -1038,6 +1072,10 @@ abstract final class BlockMarkdownCodec {
   static String _encodeReferenceBlock(String label, BlockNode block) {
     final url = block.attributes['url'] as String? ?? '';
     if (url.isEmpty) return label;
+    if (block.attributes['reference'] == true) {
+      final title = _writeLabel(block.attributes['title'] as String? ?? label);
+      return '[$title]($url) <!-- vten:${block.type} -->';
+    }
     return '[$label]($url)';
   }
 
@@ -1061,6 +1099,7 @@ abstract final class BlockMarkdownCodec {
         type == BlockTypes.table ||
         type == BlockTypes.quote ||
         type == BlockTypes.toggle ||
+        BlockReference.names.containsKey(type) ||
         type == BlockTypes.toc;
   }
 

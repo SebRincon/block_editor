@@ -1,0 +1,1259 @@
+diff --git a/checkpoints.md b/checkpoints.md
+index db2459a..5ba7011 100644
+--- a/checkpoints.md
++++ b/checkpoints.md
+@@ -1,5 +1,19 @@
+ # VT-114 checkpoints
+ 
++## 2026-12-18 · Slash menu
++
++### Scope
++
++Use the editor popup and host colors for compact rows. Preserve the registry, the restricted host allowlist and the existing document transaction. Separate insertions from conversion and destructive actions.
++
++### Measured result
++
++The macOS profile app in a 1360 × 935 window showed 11 full commands in the first view, up from six. In the split editor, the inline menu moved from the paragraph margin to the typed slash, 160 px to the right. Filtering above a lower line to `/h2` reduced the gap from roughly 150 px to 6 px. Typing `/todo` after prose now offers a new task first and keeps conversion available below it.
++
++### Verification
++
++All 939 package tests passed, including 31 slash tests. The new checks cover ordering, hints, filtering, Tab, undo, explicit conversion, restricted hosts, stationary mouse behavior, Home and End, and edits before a pending scroll completes. Package analysis passed. The host checks cover packaged fonts, pane boundaries and a resize at 150% text scale. The macOS window captures use disposable notes and synthetic input. Physical keyboard and VoiceOver testing remain open.
++
+ ## 2026-12-18 · Live table reordering
+ 
+ ### Scope
+diff --git a/docs/markdown-wysiwyg-integration.md b/docs/markdown-wysiwyg-integration.md
+index 4d434ca..6956557 100644
+--- a/docs/markdown-wysiwyg-integration.md
++++ b/docs/markdown-wysiwyg-integration.md
+@@ -7,6 +7,14 @@ This document captures the current state of the `block_editor` work intended for
+ - The user can toggle between block editing and raw Markdown editing in the host editor.
+ - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
+ 
++## 2026-12-18 · VT-114 slash commands
++
++The editor keeps keyboard focus while the menu is open. It measures the slash glyph after layout and fits the menu inside the intersection of the editor and its overlay. The near edge stays attached as the result list shrinks. Passing a block key still supports menu hosts without a glyph measurement.
++
++Common commands lead the list. Plugin descriptions supply search aliases and custom types retain their configured groups and icons. Filtered results group insertions above actions. Use Enter or Tab to accept the selection. Escape leaves the query in the text. A restricted host with `allowedBlockTypes` gets only matching insertions, with syntax hints and actions hidden.
++
++Use the existing `BlockEditorPopupSurface` with `elevated` for this overlay. Other popups keep the previous styling.
++
+ ## 2026-12-18 · VT-114 file layout
+ 
+ Dragging a row or column grip previews the actual cell text and shifts neighbors at their measured midpoints. The header stays above body rows. A column carries its header, alignment and all its cells. The editor keeps the original document until release, when a changed destination produces one move event. Escape, pointer cancellation and returning to the original slot discard the preview. Custom widths and heights move with their cells in the editor. Markdown pipe syntax does not store these dimensions.
+diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
+index e7a8fb8..eb3df17 100644
+--- a/packages/block_editor/CHANGELOG.md
++++ b/packages/block_editor/CHANGELOG.md
+@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+ 
+ ## Unreleased — 2026-12-18
+ 
++- Show common slash commands first in compact rows with optional Markdown hints. Keep insertions above conversions and keep the selected row visible as you filter, scroll or switch between keyboard and mouse. Position the menu beside the slash within the editor pane.
++
+ - Preview row and column moves while dragging. Use the measured cell sizes for dropping, preserve custom dimensions and fix the error that could prevent the document from receiving a move.
+ 
+ - Keep file table headers and borders visible under hover. Highlight just the pointed cell, keep the focus ring on the editing cell and leave space for table controls. Editor tooltips use the host popover colors.
+diff --git a/packages/block_editor/lib/src/plugins/slash_command_config.dart b/packages/block_editor/lib/src/plugins/slash_command_config.dart
+index 76b24e0..cc8cee8 100644
+--- a/packages/block_editor/lib/src/plugins/slash_command_config.dart
++++ b/packages/block_editor/lib/src/plugins/slash_command_config.dart
+@@ -29,7 +29,7 @@ final class SlashCommandConfig {
+   /// surfaces this entry. Defaults to `'/'`. A plugin may supply any
+   /// single character, such as `'@'` for mentions or `'#'` for tags.
+   ///
+-  /// [description] is optional secondary text shown beneath [label].
++  /// [description] is optional search text, including comma-separated aliases.
+   ///
+   /// [onSelected] is called when the user confirms this entry.
+   const SlashCommandConfig({
+@@ -58,7 +58,7 @@ final class SlashCommandConfig {
+   /// may coexist in the same registry.
+   final String trigger;
+ 
+-  /// Optional secondary text shown beneath [label].
++  /// Optional search text, including comma-separated aliases.
+   final String? description;
+ 
+   /// Called when the user confirms this slash command entry.
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_chrome.dart b/packages/block_editor/lib/src/rendering/block_editor_chrome.dart
+index 17945aa..5bf3906 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_chrome.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_chrome.dart
+@@ -121,8 +121,12 @@ class BlockEditorPopupSurface extends StatelessWidget {
+     super.key,
+     required this.child,
+     this.padding = EdgeInsets.zero,
++    this.elevated = false,
+   });
+ 
++  /// Separate a floating menu from text directly behind it.
++  final bool elevated;
++
+   /// Popup content.
+   final Widget child;
+ 
+@@ -132,12 +136,15 @@ class BlockEditorPopupSurface extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     final editorTheme = BlockEditorThemeData.fromContext(context);
++    final radius = BorderRadius.circular(
++      elevated ? editorTheme.radiusLg : editorTheme.radiusMd,
++    );
+     if (!blockEditorUsesShadcn(context)) {
+       return material.Material(
+-        elevation: 0,
++        elevation: elevated ? 5 : 0,
+         color: editorTheme.popover,
+         shape: RoundedRectangleBorder(
+-          borderRadius: BorderRadius.circular(editorTheme.radiusMd),
++          borderRadius: radius,
+           side: BorderSide(color: editorTheme.border),
+         ),
+         child: Padding(padding: padding, child: child),
+@@ -148,7 +155,18 @@ class BlockEditorPopupSurface extends StatelessWidget {
+       filled: true,
+       fillColor: editorTheme.popover,
+       borderColor: editorTheme.border,
+-      borderRadius: BorderRadius.circular(editorTheme.radiusMd),
++      borderRadius: radius,
++      boxShadow: elevated
++          ? [
++              BoxShadow(
++                color: material.Colors.black.withValues(
++                  alpha: theme.brightness == Brightness.dark ? .32 : .13,
++                ),
++                blurRadius: 18,
++                offset: const Offset(0, 5),
++              ),
++            ]
++          : null,
+       surfaceBlur: theme.surfaceBlur,
+       surfaceOpacity: theme.surfaceOpacity,
+       padding: padding,
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_widget.dart b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+index 7342bb0..ae0594a 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_widget.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
+ import 'package:flutter/gestures.dart' show kPrimaryButton;
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
++import 'package:flutter/rendering.dart' show RenderParagraph;
+ import 'package:block_editor/block_editor.dart';
+ import 'editor_span_builder.dart';
+ import 'composition_scope.dart';
+@@ -733,6 +734,44 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+     return DateTime.now().difference(at) < const Duration(milliseconds: 500);
+   }
+ 
++  // Use the laid-out glyph so inline styles, prefixes, wrapped lines and
++  // expanded variables all place the menu at the slash, even after filtering.
++  Rect? _slashAnchor() {
++    final id = _slashTriggerBlockId;
++    if (id == null || _slashTriggerOffset < 1) return null;
++    final renderer = _findRichTextRenderer(id);
++    if (renderer == null) return null;
++    RenderParagraph? paragraph;
++    void visit(RenderObject child) {
++      if (paragraph != null) return;
++      if (child is RenderParagraph) {
++        paragraph = child;
++      } else {
++        child.visitChildren(visit);
++      }
++    }
++
++    final root = renderer.context.findRenderObject();
++    if (root == null) return null;
++    visit(root);
++    final text = paragraph;
++    if (text == null || !text.hasSize) return null;
++    final offset = modelToVisualOffset(
++      renderer.widget.delta,
++      _slashTriggerOffset - 1,
++      widget.variables,
++    );
++    final boxes = text.getBoxesForSelection(
++      TextSelection(baseOffset: offset, extentOffset: offset + 1),
++    );
++    if (boxes.isEmpty) return null;
++    final box = boxes.first.toRect();
++    return Rect.fromPoints(
++      text.localToGlobal(box.topLeft),
++      text.localToGlobal(box.bottomRight),
++    );
++  }
++
+   void _showSlashMenu({required String blockId, required int triggerOffset}) {
+     setState(() {
+       _slashTriggerBlockId = blockId;
+@@ -2698,6 +2737,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+         triggerOffset: _slashTriggerOffset,
+         onDismiss: _hideSlashMenu,
+         allowedBlockTypes: widget.slashCommandAllowlist,
++        triggerRect: _slashAnchor,
++        editorScrollController: _scrollController,
+       ),
+       child: OverlayPortal(
+         controller: _actionMenuController,
+diff --git a/packages/block_editor/lib/src/rendering/slash_command_menu.dart b/packages/block_editor/lib/src/rendering/slash_command_menu.dart
+index 2b97ac0..d2e015d 100644
+--- a/packages/block_editor/lib/src/rendering/slash_command_menu.dart
++++ b/packages/block_editor/lib/src/rendering/slash_command_menu.dart
+@@ -1,32 +1,101 @@
+ library;
+ 
+ import 'dart:async';
++import 'dart:math' as math;
+ 
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:block_editor/block_editor.dart';
++import 'package:shadcn_flutter/shadcn_flutter.dart' show LucideIcons;
++
++const _basicOrder = [
++  BlockTypes.paragraph,
++  BlockTypes.todo,
++  BlockTypes.heading1,
++  BlockTypes.heading2,
++  BlockTypes.heading3,
++  BlockTypes.table,
++  BlockTypes.bulletList,
++  BlockTypes.numberedList,
++  BlockTypes.toggle,
++  BlockTypes.quote,
++  BlockTypes.divider,
++  BlockTypes.code,
++  BlockTypes.callout,
++  BlockTypes.link,
++];
+ 
+-const List<String> _kBuiltInGroupOrder = [
+-  'Text',
+-  'Basic',
+-  'Headings',
+-  'Lists',
++const _groupOrder = [
++  'Basic blocks',
++  'More headings',
+   'Media',
+   'Embeds',
+   'Advanced',
+-  // Spec 081 actions last so default `/` still surfaces insert types first.
+-  'Actions',
+ ];
+ 
++String _section(String type, String group) {
++  if (_basicOrder.contains(type)) return 'Basic blocks';
++  if (const [
++    BlockTypes.heading4,
++    BlockTypes.heading5,
++    BlockTypes.heading6,
++  ].contains(type)) {
++    return 'More headings';
++  }
++  return group == 'Basic' ? 'Basic blocks' : group;
++}
++
++const _syntax = {
++  BlockTypes.todo: '- [ ]',
++  BlockTypes.heading1: '#',
++  BlockTypes.heading2: '##',
++  BlockTypes.heading3: '###',
++  BlockTypes.heading4: '####',
++  BlockTypes.heading5: '#####',
++  BlockTypes.heading6: '######',
++  BlockTypes.bulletList: '-',
++  BlockTypes.numberedList: '1.',
++  BlockTypes.quote: '>',
++  BlockTypes.divider: '---',
++  BlockTypes.code: '```',
++  BlockTypes.math: r'$$',
++};
++
++const _icons = {
++  BlockTypes.paragraph: LucideIcons.type,
++  BlockTypes.todo: LucideIcons.listTodo,
++  BlockTypes.heading1: LucideIcons.heading1,
++  BlockTypes.heading2: LucideIcons.heading2,
++  BlockTypes.heading3: LucideIcons.heading3,
++  BlockTypes.heading4: LucideIcons.heading4,
++  BlockTypes.heading5: LucideIcons.heading5,
++  BlockTypes.heading6: LucideIcons.heading6,
++  BlockTypes.table: LucideIcons.table,
++  BlockTypes.bulletList: LucideIcons.list,
++  BlockTypes.numberedList: LucideIcons.listOrdered,
++  BlockTypes.toggle: LucideIcons.chevronRight,
++  BlockTypes.quote: LucideIcons.quote,
++  BlockTypes.divider: LucideIcons.minus,
++  BlockTypes.code: LucideIcons.code,
++  BlockTypes.callout: LucideIcons.info,
++  BlockTypes.link: LucideIcons.link,
++  BlockTypes.image: LucideIcons.image,
++  BlockTypes.video: LucideIcons.film,
++  BlockTypes.youtube: LucideIcons.squarePlay,
++  BlockTypes.file: LucideIcons.paperclip,
++  BlockTypes.toc: LucideIcons.tableOfContents,
++  BlockTypes.rawMarkdown: LucideIcons.fileCode,
++  BlockTypes.math: LucideIcons.sigma,
++  BlockTypes.mermaid: LucideIcons.workflow,
++};
++
+ /// A floating menu that appears when the user types `/` at the start of an
+ /// empty block or immediately after a space, listing all block types
+ /// registered in [BlockRegistry] that declare a [SlashCommandConfig] with
+ /// a `'/'` trigger.
+ ///
+-/// Entries are grouped by [BlockPlugin.slashCommandGroup]. Built-in groups
+-/// appear in the fixed order: Text, Headings, Lists, Media, Embeds, Advanced.
+-/// External groups appear after, sorted alphabetically. Entries whose group
+-/// is null appear under "Other".
++/// Common blocks come first. Plugins keep their configured groups and
++/// descriptions are searchable without adding a second line to each row.
+ ///
+ /// The menu does **not** steal keyboard focus from the editor. Focus stays on
+ /// [editorFocusNode] so Flutter's key-up/key-down pairing stays consistent
+@@ -53,6 +122,8 @@ class SlashCommandMenu extends StatefulWidget {
+     required this.triggerOffset,
+     required this.onDismiss,
+     this.allowedBlockTypes,
++    this.triggerRect,
++    this.editorScrollController,
+   });
+ 
+   /// The controller used to read document state and perform block operations.
+@@ -79,6 +150,12 @@ class SlashCommandMenu extends StatefulWidget {
+   /// Called when the menu should be hidden without performing any insertion.
+   final VoidCallback onDismiss;
+ 
++  /// Global bounds of the typed slash, measured after the editor lays out.
++  final Rect? Function()? triggerRect;
++
++  /// Tracks movement of the document while the menu is open.
++  final ScrollController? editorScrollController;
++
+   /// A host can limit the palette to safe block insertions.
+   final Set<String>? allowedBlockTypes;
+ 
+@@ -96,21 +173,16 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+   String _filter = '';
+   StreamSubscription<DocumentChange>? _docSub;
+ 
+-  static const double _menuWidth = 280.0;
+-  static const double _maxMenuHeight = 320.0;
++  static const double _menuWidth = 312.0;
++  static const double _maxMenuHeight = 412.0;
+ 
+   @override
+   void initState() {
+     super.initState();
+     _scrollController = ScrollController();
++    widget.editorScrollController?.addListener(_measureAfterLayout);
+     _allEntries = _buildEntries();
+-    // Apply empty filter so turn-into noise stays hidden until the user types.
+-    _filter = '';
+-    _filtered = _allEntries
+-        .where(
+-          (e) => !(e.kind == _MenuEntryKind.action && e.actionId == 'turnInto'),
+-        )
+-        .toList();
++    _filtered = _matches('');
+     _syncEntryKeys();
+     _docSub = widget.controller.changes.listen((_) {
+       if (!mounted) return;
+@@ -126,8 +198,18 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     });
+   }
+ 
++  @override
++  void didUpdateWidget(SlashCommandMenu oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (oldWidget.editorScrollController != widget.editorScrollController) {
++      oldWidget.editorScrollController?.removeListener(_measureAfterLayout);
++      widget.editorScrollController?.addListener(_measureAfterLayout);
++    }
++  }
++
+   @override
+   void dispose() {
++    widget.editorScrollController?.removeListener(_measureAfterLayout);
+     _docSub?.cancel();
+     _scrollController.dispose();
+     super.dispose();
+@@ -263,18 +345,12 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+           kind: _MenuEntryKind.insert,
+           blockType: plugin.blockType,
+           config: config,
+-          group: group,
++          group: _section(plugin.blockType, group),
+         ),
+       );
+     }
+ 
+-    entries.sort((a, b) {
+-      final ai = _groupSortKey(a.group);
+-      final bi = _groupSortKey(b.group);
+-      if (ai != bi) return ai.compareTo(bi);
+-      return a.config.label.compareTo(b.config.label);
+-    });
+-
++    entries.sort(_compareEntries);
+     return entries;
+   }
+ 
+@@ -288,7 +364,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+           label: 'Delete block',
+           group: actionsGroup,
+           description: 'delete, del, remove',
+-          icon: const Icon(Icons.delete_outline),
++          icon: const Icon(LucideIcons.trash2),
+           onSelected: () {},
+         ),
+         group: actionsGroup,
+@@ -300,7 +376,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+           label: 'Duplicate block',
+           group: actionsGroup,
+           description: 'duplicate, dup, copy block',
+-          icon: const Icon(Icons.copy_outlined),
++          icon: const Icon(LucideIcons.copy),
+           onSelected: () {},
+         ),
+         group: actionsGroup,
+@@ -316,7 +392,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+             label: 'Turn into ${target.label}',
+             group: actionsGroup,
+             description: 'turn into, turn, ${target.aliases}',
+-            icon: const Icon(Icons.transform_outlined),
++            icon: const Icon(LucideIcons.arrowRightLeft),
+             onSelected: () {},
+           ),
+           group: actionsGroup,
+@@ -326,118 +402,88 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     return actions;
+   }
+ 
+-  int _groupSortKey(String group) {
+-    final i = _kBuiltInGroupOrder.indexOf(group);
+-    return i >= 0 ? i : _kBuiltInGroupOrder.length;
++  // Preserve registry groups for extensions. Put destructive actions last.
++  int _compareEntries(_MenuEntry a, _MenuEntry b) {
++    int groupIndex(String group) {
++      final i = _groupOrder.indexOf(group);
++      return i == -1 ? _groupOrder.length : i;
++    }
++
++    if (a.kind != b.kind) return a.kind == _MenuEntryKind.insert ? -1 : 1;
++    if (a.group != b.group) {
++      final byGroup = groupIndex(a.group).compareTo(groupIndex(b.group));
++      return byGroup != 0 ? byGroup : a.group.compareTo(b.group);
++    }
++    if (a.actionId != b.actionId) {
++      if (a.actionId == 'delete') return 1;
++      if (b.actionId == 'delete') return -1;
++    }
++    int order(_MenuEntry entry) {
++      final i = _basicOrder.indexOf(
++        entry.blockType ?? entry.turnIntoType ?? '',
++      );
++      return i < 0 ? _basicOrder.length : i;
++    }
++
++    final byType = order(a).compareTo(order(b));
++    return byType != 0 ? byType : a.config.label.compareTo(b.config.label);
++  }
++
++  List<_MenuEntry> _matches(String query) {
++    final lower = query.trim().toLowerCase();
++    if (lower.isEmpty) {
++      return _allEntries
++          .where((entry) => entry.actionId != 'turnInto')
++          .toList();
++    }
++    // Keep block insertions together, ahead of conversions and other actions.
++    final scores = <_MenuEntry, int>{};
++    for (final entry in _allEntries) {
++      final score = entry.matchRank(lower);
++      if (score != null) scores[entry] = score;
++    }
++    return scores.keys.toList()..sort((a, b) {
++      if (a.kind != b.kind) return a.kind == _MenuEntryKind.insert ? -1 : 1;
++      final rank = scores[a]!.compareTo(scores[b]!);
++      return rank != 0 ? rank : _compareEntries(a, b);
++    });
+   }
+ 
+   void _applyFilter(String query) {
+     setState(() {
+       _filter = query;
+-      final lower = query.trim().toLowerCase();
+-      _filtered = _allEntries.where((e) {
+-        // Default `/` list: inserts + delete/duplicate only.
+-        // "Turn into …" flood is reserved for an intentional query
+-        // (h2, turn, todo, …) so the menu stays Notion-short.
+-        if (e.kind == _MenuEntryKind.action &&
+-            e.actionId == 'turnInto' &&
+-            lower.isEmpty) {
+-          return false;
+-        }
+-        if (lower.isEmpty) return true;
+-        return _entryMatchesFilter(e, lower);
+-      }).toList();
+-      // Prefer starts-with matches so typing `c` lands on Code before Callout.
+-      if (lower.isNotEmpty) {
+-        _filtered.sort((a, b) {
+-          final as = _matchRank(a, lower);
+-          final bs = _matchRank(b, lower);
+-          if (as != bs) return as.compareTo(bs);
+-          final ag = _groupSortKey(a.group);
+-          final bg = _groupSortKey(b.group);
+-          if (ag != bg) return ag.compareTo(bg);
+-          return a.config.label.compareTo(b.config.label);
+-        });
+-      }
++      _filtered = _matches(query);
+       _highlighted = 0;
+       _syncEntryKeys();
+     });
+-    _ensureHighlightedVisible(
+-      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+-    );
++    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+   }
+ 
+-  bool _entryMatchesFilter(_MenuEntry entry, String lower) {
+-    final label = entry.config.label.toLowerCase();
+-    final description = entry.config.description?.toLowerCase() ?? '';
+-    final group = entry.group.toLowerCase();
+-    if (label.contains(lower) ||
+-        description.contains(lower) ||
+-        group.contains(lower)) {
+-      return true;
+-    }
+-    // Match individual alias tokens from description ("h2, heading 2, …").
+-    for (final token in description.split(RegExp(r'[,/]'))) {
+-      final t = token.trim();
+-      if (t.isNotEmpty && (t.contains(lower) || lower.contains(t))) {
+-        return true;
+-      }
+-    }
+-    return false;
+-  }
+-
+-  /// Lower rank = better match (starts-with beats contains).
+-  int _matchRank(_MenuEntry entry, String lower) {
+-    final label = entry.config.label.toLowerCase();
+-    if (label.startsWith(lower)) return 0;
+-    final description = entry.config.description?.toLowerCase() ?? '';
+-    for (final token in description.split(RegExp(r'[,/]'))) {
+-      final t = token.trim();
+-      if (t.startsWith(lower)) return 1;
+-    }
+-    if (label.contains(lower)) return 2;
+-    if (description.contains(lower)) return 3;
+-    return 4;
+-  }
+-
+-  void _moveHighlight(int delta) {
+-    if (_filtered.isEmpty) return;
+-    final next = (_highlighted + delta).clamp(0, _filtered.length - 1);
+-    if (next == _highlighted) return;
+-    setState(() => _highlighted = next);
+-    _ensureHighlightedVisible(
+-      alignmentPolicy: delta < 0
+-          ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+-          : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+-    );
+-  }
++  void _moveHighlight(int delta) => _jumpHighlight(_highlighted + delta);
+ 
+   void _jumpHighlight(int index) {
+     if (_filtered.isEmpty) return;
+     final next = index.clamp(0, _filtered.length - 1);
+-    if (next == _highlighted) return;
+     final previous = _highlighted;
+     setState(() => _highlighted = next);
+-    _ensureHighlightedVisible(
+-      alignmentPolicy: next < previous
+-          ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+-          : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+-    );
+-  }
+-
+-  void _ensureHighlightedVisible({
+-    required ScrollPositionAlignmentPolicy alignmentPolicy,
+-  }) {
+-    if (_highlighted < 0 || _highlighted >= _entryKeys.length) return;
++    // A filter edit can replace every row in this same frame. Only reveal
++    // the original target if it is still mounted and selected.
++    final target = _entryKeys[next];
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+-      if (!mounted) return;
+-      final context = _entryKeys[_highlighted].currentContext;
+-      if (context == null) return;
+-      Scrollable.ensureVisible(
+-        context,
+-        duration: const Duration(milliseconds: 90),
+-        curve: Curves.easeOutCubic,
+-        alignmentPolicy: alignmentPolicy,
++      if (!mounted || !_scrollController.hasClients || _highlighted != next) {
++        return;
++      }
++      final row = target.currentContext?.findRenderObject();
++      if (row == null) return;
++      if (next == 0) {
++        _scrollController.jumpTo(0);
++        return;
++      }
++      _scrollController.position.ensureVisible(
++        row,
++        alignmentPolicy: next < previous
++            ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
++            : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+       );
+     });
+   }
+@@ -577,114 +623,173 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     }
+   }
+ 
+-  Offset _computePosition(BuildContext context) {
+-    final screenSize = MediaQuery.of(context).size;
+-
+-    if (widget.anchorKey != null) {
+-      final box =
+-          widget.anchorKey!.currentContext?.findRenderObject() as RenderBox?;
+-      if (box != null && box.hasSize) {
+-        final global = box.localToGlobal(Offset.zero);
+-        final rawX = global.dx.clamp(8.0, screenSize.width - _menuWidth - 8.0);
+-        final spaceBelow =
+-            screenSize.height - (global.dy + box.size.height) - 8.0;
+-        final y = spaceBelow >= _maxMenuHeight
+-            ? global.dy + box.size.height + 4.0
+-            : (global.dy - _maxMenuHeight - 4.0).clamp(
+-                8.0,
+-                screenSize.height - _maxMenuHeight - 8.0,
+-              );
+-        return Offset(rawX, y);
++  ({Rect bounds, Rect anchor})? _position;
++  bool _pendingMeasurement = false;
++
++  void _measureAfterLayout() {
++    if (_pendingMeasurement) return;
++    _pendingMeasurement = true;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      _pendingMeasurement = false;
++      if (!mounted) return;
++      final overlay = context.findRenderObject() as RenderBox?;
++      if (overlay == null || !overlay.hasSize) return;
++      final origin = overlay.localToGlobal(Offset.zero);
++      final available = origin & overlay.size;
++      Rect? globalBounds(GlobalKey? key) {
++        final box = key?.currentContext?.findRenderObject() as RenderBox?;
++        if (box == null || !box.hasSize) return null;
++        return box.localToGlobal(Offset.zero) & box.size;
+       }
+-    }
+ 
+-    final editorBox =
+-        widget.editorKey.currentContext?.findRenderObject() as RenderBox?;
+-    if (editorBox != null && editorBox.hasSize) {
+-      final global = editorBox.localToGlobal(Offset.zero);
+-      return Offset(
+-        (global.dx + 16.0).clamp(8.0, screenSize.width - _menuWidth - 8.0),
+-        (global.dy + editorBox.size.height / 2).clamp(
+-          8.0,
+-          screenSize.height - _maxMenuHeight - 8.0,
+-        ),
++      final pane = available.intersect(
++        globalBounds(widget.editorKey) ?? available,
+       );
+-    }
+-
+-    return Offset(
+-      (screenSize.width - _menuWidth) / 2,
+-      screenSize.height / 2 - _maxMenuHeight / 2,
+-    );
++      if (pane.isEmpty) return;
++      final bounds = pane.deflate(math.min(6.0, pane.shortestSide / 4));
++      final trigger =
++          widget.triggerRect?.call() ?? globalBounds(widget.anchorKey);
++      if (widget.triggerRect != null &&
++          (trigger == null || !pane.overlaps(trigger))) {
++        widget.onDismiss();
++        return;
++      }
++      final anchor = trigger ?? Rect.fromLTWH(bounds.left, bounds.top, 0, 0);
++      final next = (
++        bounds: bounds.shift(-origin),
++        anchor: anchor.shift(-origin),
++      );
++      if (_position != next) setState(() => _position = next);
++    });
+   }
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final position = _computePosition(context);
+-    final editorTheme = BlockEditorThemeData.fromContext(context);
+-
+-    return Stack(
+-      children: [
+-        Positioned.fill(
+-          child: GestureDetector(
+-            onTap: _dismiss,
+-            behavior: HitTestBehavior.opaque,
+-            child: const ColoredBox(color: Colors.transparent),
+-          ),
+-        ),
+-        Positioned(
+-          left: position.dx,
+-          top: position.dy,
+-          width: _menuWidth,
+-          // No Focus steal — editor keeps the caret and key stream.
+-          // Host popup surface (same as the app's menus).
+-          child: BlockEditorPopupSurface(
+-            child: ConstrainedBox(
+-              constraints: const BoxConstraints(maxHeight: _maxMenuHeight),
+-              child: _filtered.isEmpty
+-                  ? Padding(
+-                      padding: const EdgeInsets.all(16),
+-                      child: Text('No results', style: editorTheme.mutedStyle),
+-                    )
+-                  : _buildList(),
++    return LayoutBuilder(
++      builder: (context, constraints) {
++        _measureAfterLayout();
++        return Stack(
++          children: [
++            Positioned.fill(
++              child: GestureDetector(
++                onTap: _dismiss,
++                behavior: HitTestBehavior.opaque,
++                child: const ColoredBox(color: Colors.transparent),
++              ),
+             ),
+-          ),
++            if (_position case final position?)
++              _buildPopup(
++                context,
++                position.bounds,
++                position.anchor,
++                constraints.maxHeight,
++              ),
++          ],
++        );
++      },
++    );
++  }
++
++  Widget _buildPopup(
++    BuildContext context,
++    Rect bounds,
++    Rect anchor,
++    double overlayHeight,
++  ) {
++    const gap = 6.0;
++    final width = math.min(_menuWidth, bounds.width);
++    final left = anchor.left.clamp(
++      bounds.left,
++      math.max(bounds.left, bounds.right - width),
++    );
++    final below = bounds.bottom - anchor.bottom - gap;
++    final above = anchor.top - gap - bounds.top;
++    final opensBelow = below >= _maxMenuHeight || below >= above;
++    final height = math.min(
++      _maxMenuHeight,
++      math.max(0.0, opensBelow ? below : above),
++    );
++    // Pin the near edge, so shrinking results stay attached above the line too.
++    return Positioned(
++      left: left.toDouble(),
++      width: width,
++      top: opensBelow ? anchor.bottom + gap : null,
++      bottom: opensBelow ? null : (overlayHeight - anchor.top + gap),
++      child: BlockEditorPopupSurface(
++        elevated: true,
++        child: ConstrainedBox(
++          constraints: BoxConstraints(maxHeight: height),
++          child: _filtered.isEmpty
++              ? Padding(
++                  padding: const EdgeInsets.symmetric(
++                    horizontal: 16,
++                    vertical: 12,
++                  ),
++                  child: Text(
++                    'No results',
++                    style: BlockEditorThemeData.fromContext(context).mutedStyle,
++                  ),
++                )
++              : _buildList(width),
+         ),
+-      ],
++      ),
+     );
+   }
+ 
+-  Widget _buildList() {
++  Widget _buildList(double width) {
+     final rows = <Widget>[];
++    final searching = _filter.trim().isNotEmpty;
++    final theme = BlockEditorThemeData.fromContext(context);
++    final showHints =
++        widget.allowedBlockTypes == null &&
++        width >= 64 + MediaQuery.textScalerOf(context).scale(160);
+     String? lastGroup;
+-    var entryIndex = 0;
+-
+-    for (final entry in _filtered) {
+-      if (entry.group != lastGroup) {
+-        rows.add(_GroupHeader(label: entry.group));
+-        lastGroup = entry.group;
++    for (final (i, entry) in _filtered.indexed) {
++      final group = searching && entry.kind == _MenuEntryKind.insert
++          ? 'Blocks'
++          : entry.group;
++      if (group != lastGroup) {
++        rows.add(_GroupHeader(label: group, divider: lastGroup != null));
++        lastGroup = group;
+       }
+-      final i = entryIndex;
+       rows.add(
+         _EntryRow(
+           key: _entryKeys[i],
+-          showDescription: widget.allowedBlockTypes == null,
+           entry: entry,
++          hint: showHints ? _syntax[entry.blockType] : null,
+           isHighlighted: i == _highlighted,
+           onTap: () => _confirm(entry),
+-          onHover: () => setState(() => _highlighted = i),
++          onHover: () {
++            if (i != _highlighted) setState(() => _highlighted = i);
++          },
+         ),
+       );
+-      entryIndex++;
+     }
+ 
+-    return Scrollbar(
++    // The small palette needs all destinations mounted for Home/End and
++    // large jumps. A lazy list has no RenderObject for a distant target.
++    return RawScrollbar(
+       controller: _scrollController,
+-      thumbVisibility: _filtered.length > 5,
+-      child: ListView(
+-        controller: _scrollController,
+-        shrinkWrap: true,
+-        padding: const EdgeInsets.symmetric(vertical: 4),
+-        children: rows,
++      thumbVisibility: true,
++      thumbColor: theme.popoverForeground.withValues(alpha: .2),
++      thickness: 3,
++      radius: const Radius.circular(3),
++      mainAxisMargin: 7,
++      crossAxisMargin: 2,
++      child: ScrollConfiguration(
++        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
++        // Keep the active row clear of both rounded edges, even after End.
++        child: Padding(
++          padding: const EdgeInsets.symmetric(vertical: 5),
++          child: SingleChildScrollView(
++            controller: _scrollController,
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: rows,
++            ),
++          ),
++        ),
+       ),
+     );
+   }
+@@ -763,24 +868,61 @@ class _MenuEntry {
+   final String? turnIntoType;
+   final SlashCommandConfig config;
+   final String group;
++
++  String get label => switch (blockType) {
++    BlockTypes.bulletList => 'Bulleted list',
++    BlockTypes.numberedList => 'Numbered list',
++    _ => config.label,
++  };
++
++  int? matchRank(String query) {
++    final name = label.toLowerCase();
++    final aliases = [
++      ?blockType?.toLowerCase(),
++      if (blockType == BlockTypes.paragraph) 'plain',
++      if (label != config.label) config.label.toLowerCase(),
++      if (blockType == BlockTypes.todo) 'to do',
++      ?_syntax[blockType],
++      ...?config.description
++          ?.toLowerCase()
++          .split(RegExp(r'[,/]'))
++          .map((s) => s.trim()),
++    ];
++    if (name == query || aliases.contains(query)) return 0;
++    if (name.startsWith(query)) return 1;
++    if (aliases.any((s) => s.startsWith(query))) return 2;
++    if (name.contains(query)) return 3;
++    if (aliases.any((s) => s.contains(query))) return 4;
++    if (group.toLowerCase().contains(query)) return 5;
++    return null;
++  }
+ }
+ 
+ class _GroupHeader extends StatelessWidget {
+-  const _GroupHeader({required this.label});
+-
++  const _GroupHeader({required this.label, required this.divider});
+   final String label;
++  final bool divider;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final editorTheme = BlockEditorThemeData.fromContext(context);
+-    return Padding(
+-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
++    final theme = BlockEditorThemeData.fromContext(context);
++    return Container(
++      margin: EdgeInsets.only(top: divider ? 5 : 0),
++      decoration: divider
++          ? BoxDecoration(
++              border: Border(top: BorderSide(color: theme.border)),
++            )
++          : null,
++      padding: EdgeInsets.fromLTRB(15, divider ? 11 : 6, 12, 6),
+       child: Text(
+-        label.toUpperCase(),
+-        style: editorTheme.xSmallStyle.copyWith(
+-          fontSize: 10,
+-          fontWeight: FontWeight.w600,
+-          letterSpacing: 0.8,
++        label,
++        maxLines: 1,
++        overflow: TextOverflow.ellipsis,
++        style: theme.xSmallStyle.copyWith(
++          fontSize: 12,
++          height: 1.35,
++          fontWeight: FontWeight.w500,
++          letterSpacing: 0,
+         ),
+       ),
+     );
+@@ -791,58 +933,85 @@ class _EntryRow extends StatelessWidget {
+   const _EntryRow({
+     super.key,
+     required this.entry,
++    required this.hint,
+     required this.isHighlighted,
+-    required this.showDescription,
+     required this.onTap,
+     required this.onHover,
+   });
+ 
+   final _MenuEntry entry;
++  final String? hint;
+   final bool isHighlighted;
+-  final bool showDescription;
+   final VoidCallback onTap;
+   final VoidCallback onHover;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final editorTheme = BlockEditorThemeData.fromContext(context);
+-
+-    return MouseRegion(
+-      onEnter: (_) => onHover(),
+-      cursor: SystemMouseCursors.click,
+-      child: GestureDetector(
+-        onTap: onTap,
+-        child: AnimatedContainer(
+-          margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+-          decoration: BoxDecoration(
+-            borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+-            // Soft primary wash (command-palette language), not opaque accent.
+-            color: isHighlighted
+-                ? editorTheme.primary.withValues(alpha: 0.14)
+-                : Colors.transparent,
+-          ),
+-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+-          duration: const Duration(milliseconds: 120),
+-          curve: Curves.easeOutCubic,
+-          child: Row(
+-            mainAxisAlignment: MainAxisAlignment.center,
+-            children: [
+-              SizedBox(width: 24, height: 24, child: entry.config.icon),
+-              const SizedBox(width: 10),
+-              Expanded(
+-                child: Column(
+-                  crossAxisAlignment: CrossAxisAlignment.start,
+-                  children: [
+-                    Text(entry.config.label, style: editorTheme.smallStyle),
+-                    if (showDescription && entry.config.description != null)
+-                      Text(
+-                        entry.config.description!,
+-                        style: editorTheme.xSmallStyle,
+-                      ),
+-                  ],
++    final theme = BlockEditorThemeData.fromContext(context);
++    final foreground = theme.popoverForeground;
++    final icon = _icons[entry.blockType];
++    final title = theme.smallStyle.copyWith(
++      color: foreground,
++      fontSize: 14,
++      height: 1.35,
++      fontWeight: FontWeight.w400,
++      letterSpacing: 0,
++    );
++    return Semantics(
++      button: true,
++      selected: isHighlighted,
++      child: MouseRegion(
++        // Enter events can come from scrolling the list below a stationary
++        // mouse. Only actual pointer motion should take over from the keyboard.
++        onHover: (_) => onHover(),
++        cursor: SystemMouseCursors.click,
++        child: GestureDetector(
++          onTap: onTap,
++          behavior: HitTestBehavior.opaque,
++          child: Container(
++            margin: const EdgeInsets.symmetric(horizontal: 5),
++            decoration: BoxDecoration(
++              borderRadius: BorderRadius.circular(theme.radiusSm),
++              color: isHighlighted ? foreground.withValues(alpha: .085) : null,
++            ),
++            constraints: const BoxConstraints(minHeight: 34),
++            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
++            child: Row(
++              children: [
++                IconTheme(
++                  data: IconThemeData(
++                    size: 17,
++                    color: Color.lerp(foreground, theme.popover, .22),
++                  ),
++                  child: SizedBox.square(
++                    dimension: 18,
++                    child: Center(
++                      child: icon != null ? Icon(icon) : entry.config.icon,
++                    ),
++                  ),
+                 ),
+-              ),
+-            ],
++                const SizedBox(width: 10),
++                Expanded(
++                  child: Text(
++                    entry.label,
++                    maxLines: 1,
++                    overflow: TextOverflow.ellipsis,
++                    style: title,
++                  ),
++                ),
++                if (hint != null) ...[
++                  const SizedBox(width: 8),
++                  Text(
++                    hint!,
++                    style: theme.monoStyle.copyWith(
++                      fontSize: 12,
++                      height: 1.25,
++                      color: theme.mutedForeground,
++                    ),
++                  ),
++                ],
++              ],
++            ),
+           ),
+         ),
+       ),
+diff --git a/packages/block_editor/test/rendering/slash_command_menu_test.dart b/packages/block_editor/test/rendering/slash_command_menu_test.dart
+index d2330f1..bbe2707 100644
+--- a/packages/block_editor/test/rendering/slash_command_menu_test.dart
++++ b/packages/block_editor/test/rendering/slash_command_menu_test.dart
+@@ -1,3 +1,4 @@
++import 'package:flutter/gestures.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+@@ -63,6 +64,169 @@ Widget _menuWidget({
+ }
+ 
+ void main() {
++  group('Slash menu choices', () {
++    Future<BlockController> show(
++      WidgetTester t,
++      String text, {
++      Set<String>? allowed,
++    }) async {
++      final ctrl = _ctrl([_para('a', text)]);
++      ctrl.collapseSelection('a', text.length);
++      await t.pumpWidget(
++        _menuWidget(
++          ctrl: ctrl,
++          triggerOffset: text.indexOf('/') + 1,
++          onDismiss: () {},
++          allowedBlockTypes: allowed,
++        ),
++      );
++      await t.pumpAndSettle();
++      return ctrl;
++    }
++
++    testWidgets('common commands are compact with separate syntax hints', (
++      t,
++    ) async {
++      await show(t, '/');
++      expect(find.text('Basic blocks'), findsOneWidget);
++      expect(find.text('h1, #, large section title'), findsNothing);
++      final labels = [
++        'Text',
++        'To-do',
++        'Heading 1',
++        'Heading 2',
++        'Heading 3',
++        'Table',
++      ];
++      final points = labels.map((s) => t.getCenter(find.text(s))).toList();
++      for (var i = 1; i < points.length; i++) {
++        expect(points[i].dy - points[i - 1].dy, inInclusiveRange(30, 38));
++        expect(
++          points[i].dx - t.getSize(find.text(labels[i])).width / 2,
++          closeTo(t.getTopLeft(find.text('Text')).dx, 1),
++        );
++      }
++      expect(t.getCenter(find.text('##')).dy, closeTo(points[3].dy, 1));
++    });
++
++    testWidgets('todo inserts below prose before offering conversion', (
++      t,
++    ) async {
++      final ctrl = await show(t, 'Keep this /todo');
++      expect(find.text('To-do'), findsOneWidget);
++      expect(find.text('Turn into To-do'), findsOneWidget);
++      await t.sendKeyEvent(LogicalKeyboardKey.enter);
++      await t.pump();
++      final blocks = ctrl.document.blocks;
++      expect(blocks.map((b) => b.type), [
++        BlockTypes.paragraph,
++        BlockTypes.todo,
++      ]);
++      expect(blocks.first.delta!.plainText, 'Keep this ');
++      ctrl.undo();
++      expect(ctrl.document.blocks.single.delta!.plainText, 'Keep this /todo');
++    });
++
++    testWidgets('a stationary pointer does not undo keyboard scrolling', (
++      t,
++    ) async {
++      await show(t, '/');
++      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
++      await mouse.addPointer();
++      addTearDown(mouse.removePointer);
++      await mouse.moveTo(t.getCenter(find.text('Heading 2')));
++      await t.pump();
++      Finder selected(String label) => find.ancestor(
++        of: find.text(label),
++        matching: find.byWidgetPredicate(
++          (w) => w is Semantics && w.properties.selected == true,
++        ),
++      );
++      expect(selected('Heading 2'), findsOneWidget);
++      await t.sendKeyEvent(LogicalKeyboardKey.end);
++      await t.pumpAndSettle();
++      expect(selected('Delete block'), findsOneWidget);
++      await t.sendKeyEvent(LogicalKeyboardKey.keyH);
++      await t.sendKeyEvent(LogicalKeyboardKey.digit2);
++      await t.pumpAndSettle();
++      expect(selected('Heading 2'), findsOneWidget);
++      expect(
++        t
++            .getRect(find.byType(Scrollable))
++            .contains(t.getCenter(find.text('Heading 2'))),
++        isTrue,
++      );
++    });
++
++    testWidgets(
++      'filtering after a rapid keyboard jump cannot reuse stale row keys',
++      (t) async {
++        await show(t, '/');
++        await t.sendKeyEvent(LogicalKeyboardKey.end);
++        await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
++        await t.pumpAndSettle();
++        expect(find.text('No results'), findsOneWidget);
++        expect(t.takeException(), isNull);
++      },
++    );
++
++    testWidgets('an explicit conversion keeps the paragraph text', (t) async {
++      final ctrl = await show(t, 'Keep this /h2');
++      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++      await t.pump();
++      await t.sendKeyEvent(LogicalKeyboardKey.enter);
++      await t.pump();
++      expect(ctrl.document.blocks.single.type, BlockTypes.heading2);
++      expect(ctrl.document.blocks.single.delta!.plainText, 'Keep this ');
++    });
++
++    testWidgets('End reveals the last row and Home restores the first one', (
++      t,
++    ) async {
++      await show(t, '/');
++      final viewport = t.getRect(find.byType(Scrollable));
++      await t.sendKeyEvent(LogicalKeyboardKey.end);
++      await t.pumpAndSettle();
++      expect(viewport.contains(t.getCenter(find.text('Delete block'))), isTrue);
++      final last = find.ancestor(
++        of: find.text('Delete block'),
++        matching: find.byWidgetPredicate(
++          (w) => w is Semantics && w.properties.selected == true,
++        ),
++      );
++      final popup = t.getRect(find.byType(BlockEditorPopupSurface));
++      expect(popup.bottom - t.getBottomLeft(last).dy, inInclusiveRange(4, 8));
++      await t.sendKeyEvent(LogicalKeyboardKey.home);
++      await t.pumpAndSettle();
++      expect(viewport.contains(t.getCenter(find.text('Text'))), isTrue);
++    });
++
++    testWidgets('strings containing a short alias do not suggest an action', (
++      t,
++    ) async {
++      await show(t, '/pineapple');
++      expect(find.text('No results'), findsOneWidget);
++    });
++
++    testWidgets('exact Markdown aliases take priority over shorter prefixes', (
++      t,
++    ) async {
++      final ctrl = await show(t, '/##');
++      await t.sendKeyEvent(LogicalKeyboardKey.tab);
++      await t.pump();
++      expect(ctrl.document.blocks.single.type, BlockTypes.heading2);
++    });
++
++    testWidgets('constrained hosts filter by todo without syntax or actions', (
++      t,
++    ) async {
++      await show(t, '/todo', allowed: {BlockTypes.todo, BlockTypes.paragraph});
++      expect(find.text('To-do'), findsOneWidget);
++      expect(find.text('- [ ]'), findsNothing);
++      expect(find.textContaining('Turn into'), findsNothing);
++    });
++  });
++
+   group('SlashCommandMenu — renders', () {
+     testWidgets('menu renders with entries from registry', (tester) async {
+       final ctrl = _ctrl([_emptyPara('a')]);
+diff --git a/plan.md b/plan.md
+index 3ae822f..d20ee21 100644
+--- a/plan.md
++++ b/plan.md
+@@ -1,5 +1,7 @@
+ # VT-114 Markdown file typography
+ 
++- [x] Make the slash menu easier to scan, anchor it beside the typed slash and verify insertion, conversion and keyboard selection in a split editor.
++
+ - [x] Preview row and column moves in the grid and commit once on drop. Exercise unequal dimensions, cancellation and undo.
+ 
+ - [x] Keep hover distinct from cell focus, protect neighboring text and align the tooltip surface with the editor toolbar.

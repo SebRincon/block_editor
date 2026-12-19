@@ -1,0 +1,33 @@
+{
+  "schema_version": "0.1",
+  "run_id": "run_20261219_000632_VT-114-editor",
+  "title": "VT-114 Markdown formatting, block controls and document layout",
+  "status": "ready",
+  "created_at": "2026-12-19T00:06:32.427027Z",
+  "updated_at": "2026-12-19T00:06:32.427027Z",
+  "repo": {
+    "root": ".",
+    "remote": "https://github.com/SebRincon/block_editor.git",
+    "base_commit": "d88f9f6f9275261bc8c1bf967050afd781b08825",
+    "dirty_at_start": true,
+    "dirty_at_finish": true
+  },
+  "task": {
+    "id": "VT-114-editor",
+    "title": "VT-114 Markdown formatting, block controls and document layout"
+  },
+  "harness": {
+    "name": "codex",
+    "session_id": "01a27b67-794b-7be1-9b97-248673ef0ebf"
+  },
+  "artifacts": {
+    "events": "events.jsonl",
+    "tour": "tour.jsonl",
+    "hunks": "hunks.jsonl",
+    "evidence": "evidence.jsonl",
+    "review": "review.jsonl",
+    "decisions": "decisions.jsonl",
+    "findings": "findings.jsonl",
+    "patch_full": "patches/full.patch"
+  }
+}

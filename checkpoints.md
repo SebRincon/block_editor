@@ -1,5 +1,61 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Markdown editor controls and block presentation
+
+### Scope
+
+CodeForge opts into Markdown-only controls. A file toolbar offers bold, italic, strike, inline code, highlight and inline links. The overflow menu exposes remaining tools in narrow panes. Rich-text clients retain underline, color and alignment. Default color clears the attribute. The inline form owns its text controller until unmount, follows the selection and returns focus to the document. Unique heading fragments replace ephemeral paragraph IDs in the file menu. The block menu scrolls and uses a Back row where submenus cannot fit.
+
+### Measured result
+
+A 280 px pane keeps the grip in the page inset and table controls inside the split. At 320 and 383 px tall the action menu opens without an invalid clamp. An empty diagram has one message. A one-line formula in the narrow Mac window occupied about 140 px while editing, down from 388 px. Callouts span the column and titles wrap without introducing extra Markdown lines.
+
+### Verification
+
+952 package tests passed and package analysis was clean. Coverage includes foreground and background reset across undo and redo, ambiguous and multilingual headings, narrow conversion menus and the updated diagram baseline. The host visual suite measures table bounds and tests Apply, Cancel, Enter and Escape at 280 and 520 px. See the desktop VT-114 review in specs/108-markdown-block-editor for macOS window captures.
+
+## 2026-12-18 · Compact destination popup
+
+### Scope
+
+Keep Link, Image, File, Video and YouTube attached to the slash. Remove the repeating heading, move file selection inside the address field and keep optional labels available on demand.
+
+### Measured result
+
+The initial popup shrank from 348 × 191 to 312 × 86 logical pixels at the standard desktop scale. The list and address popup now share the same width. The expanded fields use the same text inset. Editing opens both fields.
+
+### Verification
+
+All 946 package tests and 251 desktop visual and interaction tests passed. The host checks alignment, the upper and lower placement, large text, keyboard label entry and both themes. Picker behavior used a substitute. The macOS file sheet and physical input remain untested.
+
+## 2026-12-18 · Reference commands and table input
+
+### Scope
+
+The command audit found five unusable reference blocks and a table that swallowed typing before the first click. Collect and validate the target before touching the document. Let the host pick and open files. Keep the restricted host and existing inline links unchanged.
+
+### Measured result
+
+The desktop audit exercised 25 insertions from both an empty line and a sentence, 10 conversions, Duplicate and Delete. A fresh file editor reopened all five new reference types with their original destinations. A second pass restored the pre-command Markdown and then the confirmed result in all 62 scenarios. In both insertion contexts, immediate table typing appeared in the first body cell and the saved Markdown.
+
+### Verification
+
+All 946 package tests passed, including seven new reference codec checks. Package analysis passed. The host supplies light and dark checks covering validation, picker cancellation, edit, reopen, open callbacks and typing after table insertion. The host picker tests use a substitute platform implementation. No external players were launched.
+
+## 2026-12-18 · Slash menu
+
+### Scope
+
+Use the editor popup and host colors for compact rows. Preserve the registry, the restricted host allowlist and the existing document transaction. Separate insertions from conversion and destructive actions.
+
+### Measured result
+
+The macOS profile app in a 1360 × 935 window showed 11 full commands in the first view, up from six. In the split editor, the inline menu moved from the paragraph margin to the typed slash, 160 px to the right. Filtering above a lower line to `/h2` reduced the gap from roughly 150 px to 6 px. Typing `/todo` after prose now offers a new task first and keeps conversion available below it.
+
+### Verification
+
+All 939 package tests passed, including 31 slash tests. The new checks cover ordering, hints, filtering, Tab, undo, explicit conversion, restricted hosts, stationary mouse behavior, Home and End, and edits before a pending scroll completes. Package analysis passed. The host checks cover packaged fonts, pane boundaries and a resize at 150% text scale. The macOS window captures use disposable notes and synthetic input. Physical keyboard and VoiceOver testing remain open.
+
 ## 2026-12-18 · Live table reordering
 
 ### Scope

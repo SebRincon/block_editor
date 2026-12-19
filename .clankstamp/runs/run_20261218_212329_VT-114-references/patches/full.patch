@@ -1,0 +1,1236 @@
+diff --git a/checkpoints.md b/checkpoints.md
+index 5ba7011..c6e1b39 100644
+--- a/checkpoints.md
++++ b/checkpoints.md
+@@ -1,5 +1,19 @@
+ # VT-114 checkpoints
+ 
++## 2026-12-18 · Reference commands and table input
++
++### Scope
++
++The command audit found five unusable reference blocks and a table that swallowed typing before the first click. Collect and validate the target before touching the document. Let the host pick and open files. Keep the restricted host and existing inline links unchanged.
++
++### Measured result
++
++The desktop audit exercised 25 insertions from both an empty line and a sentence, 10 conversions, Duplicate and Delete. A fresh file editor reopened all five new reference types with their original destinations. A second pass restored the pre-command Markdown and then the confirmed result in all 62 scenarios. In both insertion contexts, immediate table typing appeared in the first body cell and the saved Markdown.
++
++### Verification
++
++All 946 package tests passed, including seven new reference codec checks. Package analysis passed. The host supplies light and dark checks covering validation, picker cancellation, edit, reopen, open callbacks and typing after table insertion. The host picker tests use a substitute platform implementation. No external players were launched.
++
+ ## 2026-12-18 · Slash menu
+ 
+ ### Scope
+diff --git a/docs/markdown-wysiwyg-integration.md b/docs/markdown-wysiwyg-integration.md
+index 6956557..7aa513c 100644
+--- a/docs/markdown-wysiwyg-integration.md
++++ b/docs/markdown-wysiwyg-integration.md
+@@ -9,6 +9,12 @@ This document captures the current state of the `block_editor` work intended for
+ 
+ ## 2026-12-18 · VT-114 slash commands
+ 
++The unrestricted menu collects a destination and an optional label before inserting Link, Image, File, Video or YouTube. Cancel preserves the query. Confirmation inserts the reference and a typing line in one transaction. A table listens to the existing focus request and activates its first body cell.
++
++Pass `BlockReferenceActions` to the editor for platform selection and opening. The picker returns an encoded Markdown target or null. Opening returns a success flag. Supply an `ImageBlockConfig` builder for local preview. File hosts can use the pencil to change the label or target after reopening. Hosts with a slash allowlist retain their existing attachment handling.
++
++An image uses standard Markdown. A typed card uses a normal link followed by a hidden comment, for example `[Field notes](notes.md) <!-- vten:file -->`. The other supported markers are `link`, `video` and `youtube`. Only explicit markers on a standalone line restore cards. Unmarked links remain inline, including standalone links. Removing the marker keeps a portable link. A YouTube ID becomes a watch URL. Fields containing unsafe schemes never create a card.
++
+ The editor keeps keyboard focus while the menu is open. It measures the slash glyph after layout and fits the menu inside the intersection of the editor and its overlay. The near edge stays attached as the result list shrinks. Passing a block key still supports menu hosts without a glyph measurement.
+ 
+ Common commands lead the list. Plugin descriptions supply search aliases and custom types retain their configured groups and icons. Filtered results group insertions above actions. Use Enter or Tab to accept the selection. Escape leaves the query in the text. A restricted host with `allowedBlockTypes` gets only matching insertions, with syntax hints and actions hidden.
+diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
+index eb3df17..5481b67 100644
+--- a/packages/block_editor/CHANGELOG.md
++++ b/packages/block_editor/CHANGELOG.md
+@@ -9,6 +9,8 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+ 
+ ## Unreleased — 2026-12-18
+ 
++- Ask for a destination before inserting a link, image, file, video or YouTube block. Keep the URL and label editable across Markdown reloads. Send the first keystrokes after `/table` to the first body cell.
++
+ - Show common slash commands first in compact rows with optional Markdown hints. Keep insertions above conversions and keep the selected row visible as you filter, scroll or switch between keyboard and mouse. Position the menu beside the slash within the editor pane.
+ 
+ - Preview row and column moves while dragging. Use the measured cell sizes for dropping, preserve custom dimensions and fix the error that could prevent the document from receiving a move.
+diff --git a/packages/block_editor/lib/block_editor.dart b/packages/block_editor/lib/block_editor.dart
+index de99cf2..aabb049 100644
+--- a/packages/block_editor/lib/block_editor.dart
++++ b/packages/block_editor/lib/block_editor.dart
+@@ -11,6 +11,7 @@ export 'src/model/inline_attributes.dart';
+ export 'src/model/delta_op.dart';
+ export 'src/model/text_delta.dart';
+ export 'src/model/block_node.dart';
++export 'src/model/block_reference.dart';
+ export 'src/model/block_document.dart';
+ export 'src/controller/block_controller.dart';
+ export 'src/model/block_types.dart';
+diff --git a/packages/block_editor/lib/src/markdown/block_markdown_codec.dart b/packages/block_editor/lib/src/markdown/block_markdown_codec.dart
+index d943196..b5a58bc 100644
+--- a/packages/block_editor/lib/src/markdown/block_markdown_codec.dart
++++ b/packages/block_editor/lib/src/markdown/block_markdown_codec.dart
+@@ -57,7 +57,32 @@ abstract final class BlockMarkdownCodec {
+   static final RegExp _bulletPattern = RegExp(r'^([ \t]*)[-*+]\s+(.*)$');
+   static final RegExp _numberedPattern = RegExp(r'^([ \t]*)\d+[.)]\s+(.*)$');
+   static final RegExp _dividerPattern = RegExp(r'^\s{0,3}(([-*_])\s*){3,}$');
+-  static final RegExp _imagePattern = RegExp(r'^!\[([^\]]*)\]\(([^)]*)\)\s*$');
++  static final RegExp _imagePattern = RegExp(
++    r'^!\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)\s*$',
++  );
++  // Only marked, standalone links are cards. Other links remain editable prose.
++  static final _referencePattern = RegExp(
++    r'^\[((?:\\.|[^\]\\])*)\]\(([^\s)]+)\) <!-- vten:(link|file|video|youtube) -->$',
++  );
++  static String _readLabel(String label) =>
++      label.replaceAllMapped(RegExp(r'\\([\\\[\]])'), (m) => m[1]!);
++  static String _writeLabel(String label) =>
++      label.replaceAllMapped(RegExp(r'[\\\[\]]'), (m) => '\\${m[0]!}');
++  static BlockNode? _reference(String line) {
++    if (!line.endsWith('-->')) return null;
++    final match = _referencePattern.firstMatch(line);
++    if (match == null) return null;
++    try {
++      return BlockReference.parse(
++        match[3]!,
++        match[2]!,
++        _readLabel(match[1]!),
++      ).toNode();
++    } on FormatException {
++      return null;
++    }
++  }
++
+   static final RegExp _calloutPattern = RegExp(
+     r'^\s*>\s*\[!([A-Za-z][\w-]*)\]([+-])?(?:\s+(.*))?\s*$',
+   );
+@@ -467,10 +492,16 @@ abstract final class BlockMarkdownCodec {
+         continue;
+       }
+ 
++      final reference = _reference(trimmed);
++      if (reference != null) {
++        addBlock(reference, index, index + 1);
++        index++;
++        continue;
++      }
+       final image = _imagePattern.firstMatch(trimmed);
+       if (image != null) {
+         final start = index;
+-        final alt = image.group(1) ?? '';
++        final alt = _readLabel(image.group(1) ?? '');
+         final target = image.group(2) ?? '';
+         addBlock(
+           BlockNode(
+@@ -784,6 +815,7 @@ abstract final class BlockMarkdownCodec {
+         _numberedPattern.hasMatch(line) ||
+         _dividerPattern.hasMatch(line) ||
+         _imagePattern.hasMatch(trimmed) ||
++        _reference(trimmed) != null ||
+         _isTableRow(line);
+   }
+ 
+@@ -1012,7 +1044,7 @@ abstract final class BlockMarkdownCodec {
+     final path = (block.attributes['path'] as String?)?.trim() ?? '';
+     // Prefer original markdown target (`url`) so relative paths round-trip.
+     final target = url.isNotEmpty ? url : path;
+-    return '![$alt]($target)';
++    return '![${_writeLabel(alt)}]($target)';
+   }
+ 
+   static String _encodeCalloutBlock(BlockNode block) {
+@@ -1038,6 +1070,10 @@ abstract final class BlockMarkdownCodec {
+   static String _encodeReferenceBlock(String label, BlockNode block) {
+     final url = block.attributes['url'] as String? ?? '';
+     if (url.isEmpty) return label;
++    if (block.attributes['reference'] == true) {
++      final title = _writeLabel(block.attributes['title'] as String? ?? label);
++      return '[$title]($url) <!-- vten:${block.type} -->';
++    }
+     return '[$label]($url)';
+   }
+ 
+@@ -1061,6 +1097,7 @@ abstract final class BlockMarkdownCodec {
+         type == BlockTypes.table ||
+         type == BlockTypes.quote ||
+         type == BlockTypes.toggle ||
++        BlockReference.names.containsKey(type) ||
+         type == BlockTypes.toc;
+   }
+ 
+diff --git a/packages/block_editor/lib/src/model/block_reference.dart b/packages/block_editor/lib/src/model/block_reference.dart
+new file mode 100644
+index 0000000..85cf577
+--- /dev/null
++++ b/packages/block_editor/lib/src/model/block_reference.dart
+@@ -0,0 +1,144 @@
++import 'block_node.dart';
++import 'block_types.dart';
++
++/// Hosts own platform access. Picking returns a Markdown target relative to
++/// the document when possible, or null if the user cancels.
++class BlockReferenceActions {
++  const BlockReferenceActions({this.pick, this.open});
++  final Future<String?> Function(String type)? pick;
++  final Future<bool> Function(String type, String target)? open;
++}
++
++/// The portable fields shared by the editor, reference cards and Markdown.
++final class BlockReference {
++  const BlockReference._(this.type, this.target, this.label, this.videoId);
++
++  static const names = {
++    BlockTypes.link: 'Link',
++    BlockTypes.image: 'Image',
++    BlockTypes.file: 'File',
++    BlockTypes.video: 'Video',
++    BlockTypes.youtube: 'YouTube',
++  };
++  static const localTypes = {
++    BlockTypes.file,
++    BlockTypes.video,
++    BlockTypes.image,
++  };
++
++  final String type;
++  final String target;
++  final String label;
++  final String? videoId;
++
++  static final _id = RegExp(r'^[a-zA-Z0-9_-]{11}$');
++  static String? _youtubeId(Uri uri) {
++    final parts = uri.pathSegments;
++    final host = uri.host.toLowerCase();
++    if (host == 'youtu.be') return parts.firstOrNull;
++    if (!const {
++      'www.youtube.com',
++      'youtube.com',
++      'music.youtube.com',
++      'm.youtube.com',
++      'youtube-nocookie.com',
++      'www.youtube-nocookie.com',
++    }.contains(host)) {
++      return null;
++    }
++    if (uri.path == '/watch') return uri.queryParameters['v'];
++    if (parts.length >= 2 &&
++        const {'embed', 'live', 'shorts'}.contains(parts.first)) {
++      return parts[1];
++    }
++    return null;
++  }
++
++  factory BlockReference.parse(String type, String input, String caption) {
++    var value = input.trim();
++    if (!names.containsKey(type) ||
++        value.isEmpty ||
++        value.startsWith('//') ||
++        value.contains(RegExp(r'[\x00-\x1f\\]'))) {
++      throw const FormatException('Enter a valid address.');
++    }
++    if (type == BlockTypes.youtube && _id.hasMatch(value)) {
++      value = 'https://www.youtube.com/watch?v=$value';
++    }
++    if ((type == BlockTypes.link || type == BlockTypes.youtube) &&
++        RegExp(
++          r'^(?:www\.|(?:m\.)?youtube\.com/|youtu\.be/)',
++          caseSensitive: false,
++        ).hasMatch(value)) {
++      value = 'https://$value';
++    }
++    final uri = Uri.tryParse(value);
++    if (uri == null) {
++      throw const FormatException('Check the address and try again.');
++    }
++    final web = uri.isScheme('https') || uri.isScheme('http');
++    if (web) {
++      if (uri.host.isEmpty ||
++          uri.userInfo.isNotEmpty ||
++          uri.host.contains('%') ||
++          uri.host.contains(' ') ||
++          uri.host.startsWith('.') ||
++          (uri.hasPort && uri.port > 65535)) {
++        throw const FormatException('Enter a valid web address.');
++      }
++    } else if (uri.isScheme('mailto') && type == BlockTypes.link) {
++      if (!uri.path.contains('@')) {
++        throw const FormatException('Enter a valid email address.');
++      }
++    } else if (type == BlockTypes.youtube) {
++      throw const FormatException(
++        'Enter a YouTube video URL or 11-character ID.',
++      );
++    } else if (uri.hasScheme ||
++        uri.path.isEmpty ||
++        (type != BlockTypes.file &&
++            !uri.path.contains('/') &&
++            !uri.path.contains('.'))) {
++      throw const FormatException(
++        'Use an HTTP or HTTPS address, or a file path.',
++      );
++    }
++    final id = type == BlockTypes.youtube && web ? _youtubeId(uri) : null;
++    if (type == BlockTypes.youtube && !_id.hasMatch(id ?? '')) {
++      throw const FormatException(
++        'Enter a YouTube video URL or 11-character ID.',
++      );
++    }
++    final target = uri.toString().replaceAll('(', '%28').replaceAll(')', '%29');
++    final label = caption.trim().replaceAll(RegExp(r'[\r\n]+'), ' ');
++    final file = uri.pathSegments.lastOrNull ?? '';
++    final fallback = switch (type) {
++      BlockTypes.youtube => 'YouTube video',
++      BlockTypes.link when web => uri.host,
++      _ => file.isNotEmpty ? file : names[type]!,
++    };
++    return BlockReference._(
++      type,
++      target,
++      label.isEmpty ? fallback.replaceAll(RegExp(r'[\x00-\x1f]'), ' ') : label,
++      id,
++    );
++  }
++
++  BlockNode toNode({String? id}) => BlockNode(
++    id: id,
++    type: type,
++    attributes: {
++      'url': target,
++      if (type == BlockTypes.image)
++        'alt': label
++      else ...{
++        'reference': true,
++        'title': label,
++        if (type == BlockTypes.file) 'filename': label,
++        if (type == BlockTypes.link) 'displayText': label,
++        if (videoId != null) 'videoId': videoId,
++      },
++    },
++  );
++}
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_scope.dart b/packages/block_editor/lib/src/rendering/block_editor_scope.dart
+index f07bbfb..79672b8 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_scope.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_scope.dart
+@@ -30,6 +30,7 @@ class BlockEditorScope extends InheritedWidget {
+     this.selectionColor,
+     this.onEmbeddedInputFocusChanged,
+     this.onInlineLinkActivated,
++    this.referenceActions,
+     this.imageConfig,
+     this.videoConfig,
+     this.youTubeConfig,
+@@ -77,6 +78,9 @@ class BlockEditorScope extends InheritedWidget {
+   /// Optional configuration for image blocks.
+   final ImageBlockConfig? imageConfig;
+ 
++  /// File selection and opening provided by the host.
++  final BlockReferenceActions? referenceActions;
++
+   /// Optional configuration for video blocks.
+   final VideoBlockConfig? videoConfig;
+ 
+@@ -112,6 +116,7 @@ class BlockEditorScope extends InheritedWidget {
+         selectionColor != oldWidget.selectionColor ||
+         onEmbeddedInputFocusChanged != oldWidget.onEmbeddedInputFocusChanged ||
+         onInlineLinkActivated != oldWidget.onInlineLinkActivated ||
++        referenceActions != oldWidget.referenceActions ||
+         imageConfig != oldWidget.imageConfig ||
+         videoConfig != oldWidget.videoConfig ||
+         youTubeConfig != oldWidget.youTubeConfig ||
+diff --git a/packages/block_editor/lib/src/rendering/block_editor_widget.dart b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+index ae0594a..9fd9fdd 100644
+--- a/packages/block_editor/lib/src/rendering/block_editor_widget.dart
++++ b/packages/block_editor/lib/src/rendering/block_editor_widget.dart
+@@ -114,6 +114,7 @@ class BlockEditorWidget extends StatefulWidget {
+     this.slashCommandAllowlist,
+     this.onColorPickerRequested,
+     this.sourceEditingConfig,
++    this.referenceActions,
+     this.imageConfig,
+     this.videoConfig,
+     this.youTubeConfig,
+@@ -196,6 +197,9 @@ class BlockEditorWidget extends StatefulWidget {
+   /// Optional configuration for image blocks (local base directory, etc.).
+   final ImageBlockConfig? imageConfig;
+ 
++  /// File selection and opening provided by the host.
++  final BlockReferenceActions? referenceActions;
++
+   /// Optional configuration for video blocks.
+   final VideoBlockConfig? videoConfig;
+ 
+@@ -2703,6 +2707,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+         cursorColor: cursorColor,
+         selectionColor: selectionColor,
+         sourceEditingConfig: widget.sourceEditingConfig,
++        referenceActions: widget.referenceActions,
+         imageConfig: widget.imageConfig,
+         videoConfig: widget.videoConfig,
+         youTubeConfig: widget.youTubeConfig,
+@@ -2777,6 +2782,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
+       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
+       onInlineLinkActivated: widget.onInlineLinkActivated,
+       sourceEditingConfig: widget.sourceEditingConfig,
++      referenceActions: widget.referenceActions,
+       imageConfig: widget.imageConfig,
+       videoConfig: widget.videoConfig,
+       youTubeConfig: widget.youTubeConfig,
+diff --git a/packages/block_editor/lib/src/rendering/block_renderer.dart b/packages/block_editor/lib/src/rendering/block_renderer.dart
+index f8cf7bd..48fa5e5 100644
+--- a/packages/block_editor/lib/src/rendering/block_renderer.dart
++++ b/packages/block_editor/lib/src/rendering/block_renderer.dart
+@@ -1,5 +1,7 @@
+ library;
+ 
++import 'reference_card.dart';
++
+ import 'package:flutter/material.dart';
+ import 'package:block_editor/block_editor.dart';
+ 
+@@ -49,6 +51,21 @@ class BlockRenderer extends StatelessWidget {
+             !node.attributes.containsKey('number')
+         ? node.copyWith(attributes: {...node.attributes, 'number': number})
+         : node;
++    if (BlockReference.names.containsKey(node.type)) {
++      final scope = BlockEditorScope.maybeOf(context);
++      final image = node.type == BlockTypes.image;
++      if (scope != null &&
++          (image
++              ? scope.referenceActions != null
++              : node.attributes['reference'] == true)) {
++        return ReferenceCard(
++          node: node,
++          preview: image
++              ? BlockRegistry.instance.build(resolvedNode, selection, onEvent)
++              : null,
++        );
++      }
++    }
+     return BlockRegistry.instance.build(resolvedNode, selection, onEvent);
+   }
+ }
+diff --git a/packages/block_editor/lib/src/rendering/block_widgets.dart b/packages/block_editor/lib/src/rendering/block_widgets.dart
+index c0bed83..b72a0e0 100644
+--- a/packages/block_editor/lib/src/rendering/block_widgets.dart
++++ b/packages/block_editor/lib/src/rendering/block_widgets.dart
+@@ -1,5 +1,6 @@
+ library;
+ 
++import 'dart:async';
+ import 'dart:math' as math;
+ 
+ import 'package:flutter/gestures.dart'
+@@ -3778,9 +3779,31 @@ class _TableWidgetState extends State<TableWidget> {
+   List<String>? _optimisticHeaders;
+   List<List<String>>? _optimisticRows;
+   List<String>? _optimisticAlignments;
++  StreamSubscription<String>? _focusRequests;
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    _focusRequests?.cancel();
++    _focusRequests = BlockEditorScope.maybeOf(context)
++        ?.controller
++        ?.focusRequests
++        .listen((id) {
++          if (!mounted || widget.blockId != id || widget.rows.isEmpty) return;
++          _cellStateKey(
++            header: false,
++            rowIndex: 0,
++            columnIndex: 0,
++          ).currentState?.focusFromKeyboard(
++            placement: _TableCellCaretPlacement.start,
++            preferredColumn: null,
++          );
++        });
++  }
+ 
+   @override
+   void dispose() {
++    _focusRequests?.cancel();
+     _resetDrag();
+     super.dispose();
+   }
+diff --git a/packages/block_editor/lib/src/rendering/reference_card.dart b/packages/block_editor/lib/src/rendering/reference_card.dart
+new file mode 100644
+index 0000000..fdb55c0
+--- /dev/null
++++ b/packages/block_editor/lib/src/rendering/reference_card.dart
+@@ -0,0 +1,208 @@
++import 'package:block_editor/block_editor.dart';
++import 'package:flutter/material.dart';
++import 'package:shadcn_flutter/shadcn_flutter.dart' show LucideIcons;
++
++import 'reference_editor.dart';
++
++/// Compact controls for file-editor references. Image rendering still goes
++/// through the original plugin, including the host's image builder.
++class ReferenceCard extends StatefulWidget {
++  const ReferenceCard({super.key, required this.node, this.preview});
++  final BlockNode node;
++  final Widget? preview;
++
++  @override
++  State<ReferenceCard> createState() => _ReferenceCardState();
++}
++
++class _ReferenceCardState extends State<ReferenceCard> {
++  bool _failed = false;
++  bool _opening = false;
++
++  Future<void> _edit(BlockEditorScope scope) async {
++    final node = widget.node;
++    final controller = scope.controller!;
++    final result = await showGeneralDialog<BlockReference>(
++      context: context,
++      barrierDismissible: true,
++      barrierLabel: 'Cancel',
++      barrierColor: Colors.black.withValues(alpha: .16),
++      transitionDuration: const Duration(milliseconds: 100),
++      pageBuilder: (context, _, _) => SafeArea(
++        child: Center(
++          child: Padding(
++            padding: const EdgeInsets.all(14),
++            child: SizedBox(
++              width: 348,
++              child: BlockEditorPopupSurface(
++                elevated: true,
++                child: ReferenceEditor(
++                  type: node.type,
++                  initial: node,
++                  actions: scope.referenceActions,
++                  onCancel: () => Navigator.of(context).pop(),
++                  onAccept: (ref) => Navigator.of(context).pop(ref),
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++    if (!mounted ||
++        result == null ||
++        controller.document.findById(node.id) != node) {
++      return;
++    }
++    setState(() => _failed = false);
++    controller.updateAttributes(node.id, result.toNode().attributes);
++  }
++
++  Future<void> _open(BlockEditorScope scope) async {
++    if (_opening) return;
++    final node = widget.node;
++    setState(() {
++      _opening = true;
++      _failed = false;
++    });
++    bool ok = false;
++    try {
++      final ref = BlockReference.parse(
++        node.type,
++        node.attributes['url'] as String? ?? '',
++        '',
++      );
++      final action = scope.referenceActions?.open;
++      if (action != null) {
++        ok = await action(node.type, ref.target);
++      } else if (scope.onInlineLinkActivated != null) {
++        scope.onInlineLinkActivated!(
++          InlineLinkActivation(
++            blockId: node.id,
++            target: ref.target,
++            kind: InlineLinkKind.url,
++          ),
++        );
++        ok = true;
++      }
++    } catch (_) {
++      ok = false;
++    } finally {
++      if (mounted) {
++        setState(() {
++          _opening = false;
++          _failed = !ok && widget.node == node;
++        });
++      }
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final scope = BlockEditorScope.maybeOf(context)!;
++    final t = BlockEditorThemeData.fromContext(context);
++    final node = widget.node;
++    final type = node.type;
++    final target = node.attributes['url'] as String? ?? '';
++    final caption =
++        node.attributes[type == BlockTypes.image ? 'alt' : 'title']
++            as String? ??
++        '';
++    final canOpen =
++        scope.referenceActions?.open != null ||
++        scope.onInlineLinkActivated != null;
++    final name = BlockReference.names[type]!;
++    final title = caption.isEmpty ? name : caption;
++    final openLabel = type == BlockTypes.youtube
++        ? 'Watch on YouTube'
++        : 'Open ${name.toLowerCase()}';
++    final subtitle = _failed
++        ? 'Could not open this destination'
++        : target.replaceAll('%20', ' ');
++    return Container(
++      constraints: const BoxConstraints(maxWidth: 520),
++      decoration: BoxDecoration(
++        color: t.muted.withValues(alpha: .34),
++        borderRadius: BorderRadius.circular(t.radiusLg),
++        border: Border.all(color: t.border),
++      ),
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: [
++          if (widget.preview != null)
++            Padding(
++              padding: const EdgeInsets.fromLTRB(12, 12, 12, 2),
++              child: ClipRRect(
++                borderRadius: BorderRadius.circular(t.radiusMd),
++                child: widget.preview,
++              ),
++            ),
++          Padding(
++            padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
++            child: Row(
++              children: [
++                Icon(referenceIcons[type], size: 18, color: t.mutedForeground),
++                const SizedBox(width: 10),
++                Expanded(
++                  child: MouseRegion(
++                    cursor: canOpen
++                        ? SystemMouseCursors.click
++                        : MouseCursor.defer,
++                    child: GestureDetector(
++                      behavior: HitTestBehavior.opaque,
++                      onTap: canOpen ? () => _open(scope) : null,
++                      child: Column(
++                        crossAxisAlignment: CrossAxisAlignment.start,
++                        mainAxisSize: MainAxisSize.min,
++                        children: [
++                          Text(
++                            title,
++                            maxLines: 1,
++                            overflow: TextOverflow.ellipsis,
++                            style: t.smallStyle.copyWith(
++                              fontSize: 14,
++                              fontWeight: FontWeight.w500,
++                              color: t.foreground,
++                            ),
++                          ),
++                          if (subtitle.isNotEmpty && subtitle != title)
++                            Text(
++                              subtitle,
++                              maxLines: 1,
++                              overflow: TextOverflow.ellipsis,
++                              style: t.xSmallStyle.copyWith(
++                                fontSize: 12,
++                                color: _failed
++                                    ? t.destructive
++                                    : t.mutedForeground,
++                              ),
++                            ),
++                        ],
++                      ),
++                    ),
++                  ),
++                ),
++                const SizedBox(width: 6),
++                if (!scope.readOnly && scope.controller != null)
++                  BlockEditorIconButton(
++                    key: const ValueKey('reference-edit'),
++                    icon: LucideIcons.pencil,
++                    tooltip: 'Edit destination',
++                    onPressed: () => _edit(scope),
++                  ),
++                if (canOpen)
++                  BlockEditorIconButton(
++                    key: const ValueKey('reference-open'),
++                    icon: LucideIcons.arrowUpRight,
++                    tooltip: openLabel,
++                    onPressed: () => _open(scope),
++                  ),
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/packages/block_editor/lib/src/rendering/reference_editor.dart b/packages/block_editor/lib/src/rendering/reference_editor.dart
+new file mode 100644
+index 0000000..f25d46b
+--- /dev/null
++++ b/packages/block_editor/lib/src/rendering/reference_editor.dart
+@@ -0,0 +1,308 @@
++import 'package:block_editor/block_editor.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:shadcn_flutter/shadcn_flutter.dart' show LucideIcons;
++
++const referenceIcons = {
++  BlockTypes.link: LucideIcons.link,
++  BlockTypes.image: LucideIcons.image,
++  BlockTypes.file: LucideIcons.paperclip,
++  BlockTypes.video: LucideIcons.film,
++  BlockTypes.youtube: LucideIcons.squarePlay,
++};
++
++/// Only the confirmed value leaves this form. Cancel and picker dismissal
++/// leave both the slash query and the editor undo stack untouched.
++class ReferenceEditor extends StatefulWidget {
++  const ReferenceEditor({
++    super.key,
++    required this.type,
++    required this.onCancel,
++    required this.onAccept,
++    this.initial,
++    this.actions,
++  });
++  final String type;
++  final BlockNode? initial;
++  final BlockReferenceActions? actions;
++  final VoidCallback onCancel;
++  final ValueChanged<BlockReference> onAccept;
++  @override
++  State<ReferenceEditor> createState() => _ReferenceEditorState();
++}
++
++class _ReferenceEditorState extends State<ReferenceEditor> {
++  late final _target = TextEditingController(
++    text: widget.initial?.attributes['url'] as String?,
++  );
++  late final _label = TextEditingController(
++    text:
++        widget.initial?.attributes[widget.type == BlockTypes.image
++                ? 'alt'
++                : 'title']
++            as String?,
++  );
++  final _focus = FocusNode();
++  bool _picking = false;
++  String? _error;
++
++  @override
++  void initState() {
++    super.initState();
++    // A slash invocation starts with the document already focused. A passive
++    // autofocus request in the same scope would leave typing in the editor.
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted) _focus.requestFocus();
++    });
++  }
++
++  @override
++  void dispose() {
++    _label.dispose();
++    _target.dispose();
++    _focus.dispose();
++    super.dispose();
++  }
++
++  void _submit() {
++    if (_picking) return;
++    try {
++      widget.onAccept(
++        BlockReference.parse(widget.type, _target.text, _label.text),
++      );
++    } on FormatException catch (error) {
++      setState(() => _error = error.message);
++      _focus.requestFocus();
++    }
++  }
++
++  Future<void> _browse() async {
++    if (_picking) return;
++    setState(() => _picking = true);
++    try {
++      final path = await widget.actions!.pick!(widget.type);
++      if (mounted && path != null) {
++        _target.value = TextEditingValue(
++          text: path,
++          selection: TextSelection.collapsed(offset: path.length),
++        );
++        _error = null;
++      }
++    } catch (_) {
++      if (mounted) {
++        _error = 'Could not choose a file. Try again or paste a path.';
++      }
++    } finally {
++      if (mounted) {
++        setState(() => _picking = false);
++        _focus.requestFocus();
++      }
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final t = BlockEditorThemeData.fromContext(context);
++    final type = widget.type;
++    final name = BlockReference.names[type]!;
++    final title =
++        (widget.initial == null ? 'Insert ' : 'Edit ') +
++        (type == BlockTypes.youtube ? 'YouTube video' : name.toLowerCase());
++    final canPick =
++        widget.actions?.pick != null &&
++        BlockReference.localTypes.contains(type);
++    final hint = switch (type) {
++      BlockTypes.youtube => 'YouTube URL or video ID',
++      BlockTypes.link => 'URL or file path',
++      _ => '$name URL or path',
++    };
++    final labelHint = switch (type) {
++      BlockTypes.image => 'Alt text',
++      BlockTypes.link => 'Link text',
++      _ => 'Display name',
++    };
++    final radius = BorderRadius.circular(t.radiusMd);
++    final small = DefaultTextStyle.of(context).style
++        .merge(t.smallStyle)
++        .copyWith(
++          fontSize: 13,
++          height: 1.35,
++          fontWeight: FontWeight.w400,
++          color: t.popoverForeground,
++        );
++    OutlineInputBorder border(Color color) => OutlineInputBorder(
++      borderRadius: radius,
++      borderSide: BorderSide(color: color),
++    );
++    Widget field(
++      String key,
++      TextEditingController controller,
++      String placeholder, {
++      bool primary = false,
++    }) {
++      return TextField(
++        key: ValueKey(key),
++        controller: controller,
++        focusNode: primary ? _focus : null,
++        enabled: !_picking,
++        autocorrect: false,
++        enableSuggestions: false,
++        onChanged: primary
++            ? (_) {
++                if (_error != null) setState(() => _error = null);
++              }
++            : null,
++        onSubmitted: (_) => _submit(),
++        onEditingComplete: () {},
++        style: small,
++        cursorColor: t.cursor,
++        textInputAction: TextInputAction.done,
++        decoration: InputDecoration(
++          visualDensity: VisualDensity.standard,
++          hintText: placeholder,
++          hintStyle: small.copyWith(color: t.mutedForeground),
++          isDense: true,
++          filled: true,
++          fillColor: t.background,
++          contentPadding: const EdgeInsets.symmetric(
++            horizontal: 10,
++            vertical: 10,
++          ),
++          border: border(t.border),
++          enabledBorder: border(t.border),
++          focusedBorder: border(t.ring),
++          hoverColor: Colors.transparent,
++        ),
++      );
++    }
++
++    Widget action(String text, VoidCallback? onTap, {bool primary = false}) =>
++        TextButton(
++          onPressed: onTap,
++          style: TextButton.styleFrom(
++            visualDensity: VisualDensity.standard,
++            textStyle: small,
++            foregroundColor: primary
++                ? t.primaryForeground
++                : t.popoverForeground,
++            backgroundColor: primary ? t.primary : Colors.transparent,
++            minimumSize: const Size(0, 32),
++            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
++            shape: RoundedRectangleBorder(borderRadius: radius),
++            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++          ),
++          child: Text(
++            text,
++            style: small.copyWith(
++              color: primary ? t.primaryForeground : t.popoverForeground,
++              fontWeight: FontWeight.w500,
++            ),
++          ),
++        );
++    return CallbackShortcuts(
++      bindings: {
++        const SingleActivator(LogicalKeyboardKey.escape): widget.onCancel,
++      },
++      child: FocusTraversalGroup(
++        child: Material(
++          type: MaterialType.transparency,
++          child: SingleChildScrollView(
++            padding: const EdgeInsets.all(14),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: [
++                Row(
++                  children: [
++                    Icon(
++                      referenceIcons[type],
++                      color: t.mutedForeground,
++                      size: 16,
++                    ),
++                    const SizedBox(width: 8),
++                    Expanded(
++                      child: Text(
++                        title,
++                        style: small.copyWith(
++                          fontSize: 14,
++                          fontWeight: FontWeight.w600,
++                        ),
++                      ),
++                    ),
++                  ],
++                ),
++                const SizedBox(height: 12),
++                Row(
++                  children: [
++                    Expanded(
++                      child: field(
++                        'reference-target',
++                        _target,
++                        hint,
++                        primary: true,
++                      ),
++                    ),
++                    if (canPick) ...[
++                      const SizedBox(width: 7),
++                      Semantics(
++                        label: 'Choose file',
++                        button: true,
++                        child: BlockEditorTooltip(
++                          message: 'Choose a local file',
++                          child: IconButton(
++                            key: const ValueKey('reference-browse'),
++                            icon: const Icon(LucideIcons.folderOpen, size: 16),
++                            onPressed: _picking ? null : _browse,
++                            style: IconButton.styleFrom(
++                              foregroundColor: t.popoverForeground,
++                              minimumSize: const Size(38, 38),
++                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++                              shape: RoundedRectangleBorder(
++                                borderRadius: radius,
++                                side: BorderSide(color: t.border),
++                              ),
++                            ),
++                          ),
++                        ),
++                      ),
++                    ],
++                  ],
++                ),
++                if (_error != null)
++                  Padding(
++                    padding: const EdgeInsets.only(top: 6),
++                    child: Semantics(
++                      liveRegion: true,
++                      child: Text(
++                        _error!,
++                        style: small.copyWith(
++                          color: t.destructive,
++                          fontSize: 12,
++                        ),
++                      ),
++                    ),
++                  ),
++                const SizedBox(height: 8),
++                field('reference-label', _label, '$labelHint (optional)'),
++                const SizedBox(height: 14),
++                Wrap(
++                  alignment: WrapAlignment.end,
++                  spacing: 6,
++                  runSpacing: 4,
++                  children: [
++                    action('Cancel', widget.onCancel),
++                    action(
++                      widget.initial == null ? 'Insert' : 'Save',
++                      _picking ? null : _submit,
++                      primary: true,
++                    ),
++                  ],
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/packages/block_editor/lib/src/rendering/slash_command_menu.dart b/packages/block_editor/lib/src/rendering/slash_command_menu.dart
+index d2e015d..e2f3d31 100644
+--- a/packages/block_editor/lib/src/rendering/slash_command_menu.dart
++++ b/packages/block_editor/lib/src/rendering/slash_command_menu.dart
+@@ -1,5 +1,7 @@
+ library;
+ 
++import 'reference_editor.dart';
++
+ import 'dart:async';
+ import 'dart:math' as math;
+ 
+@@ -62,6 +64,7 @@ const _syntax = {
+ };
+ 
+ const _icons = {
++  ...referenceIcons,
+   BlockTypes.paragraph: LucideIcons.type,
+   BlockTypes.todo: LucideIcons.listTodo,
+   BlockTypes.heading1: LucideIcons.heading1,
+@@ -78,11 +81,6 @@ const _icons = {
+   BlockTypes.divider: LucideIcons.minus,
+   BlockTypes.code: LucideIcons.code,
+   BlockTypes.callout: LucideIcons.info,
+-  BlockTypes.link: LucideIcons.link,
+-  BlockTypes.image: LucideIcons.image,
+-  BlockTypes.video: LucideIcons.film,
+-  BlockTypes.youtube: LucideIcons.squarePlay,
+-  BlockTypes.file: LucideIcons.paperclip,
+   BlockTypes.toc: LucideIcons.tableOfContents,
+   BlockTypes.rawMarkdown: LucideIcons.fileCode,
+   BlockTypes.math: LucideIcons.sigma,
+@@ -170,6 +168,7 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+   late List<_MenuEntry> _filtered;
+   late List<GlobalKey> _entryKeys;
+   int _highlighted = 0;
++  _MenuEntry? _pendingReference;
+   String _filter = '';
+   StreamSubscription<DocumentChange>? _docSub;
+ 
+@@ -247,6 +246,10 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     final text = node?.delta?.plainText ?? '';
+     final slashPos = widget.triggerOffset - 1;
+     final next = text.substring(slashPos + 1, _filterEnd(text));
++    if (_pendingReference != null && next != _filter) {
++      _dismiss();
++      return;
++    }
+     if (next == _filter) return;
+     _applyFilter(next);
+   }
+@@ -259,6 +262,10 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+       return KeyEventResult.ignored;
+     }
++    if (_pendingReference != null) {
++      if (event.logicalKey == LogicalKeyboardKey.escape) _dismiss();
++      return KeyEventResult.handled;
++    }
+     final key = event.logicalKey;
+ 
+     if (key == LogicalKeyboardKey.escape) {
+@@ -499,11 +506,24 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+   }
+ 
+   void _confirm(_MenuEntry entry) {
+-    widget.controller.runBatch(() => _execute(entry));
++    if (BlockReference.names.containsKey(entry.blockType) &&
++        widget.allowedBlockTypes == null) {
++      setState(() => _pendingReference = entry);
++      return;
++    }
++    _commit(entry);
++  }
++
++  void _commit(_MenuEntry entry, [BlockReference? reference]) {
++    if (!slashStillPresent) {
++      _dismiss();
++      return;
++    }
++    widget.controller.runBatch(() => _execute(entry, reference));
+     _dismiss();
+   }
+ 
+-  void _execute(_MenuEntry entry) {
++  void _execute(_MenuEntry entry, BlockReference? reference) {
+     final blockId = widget.triggerBlockId;
+     final node = widget.controller.document.findById(blockId);
+     if (node == null) return;
+@@ -534,6 +554,24 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     final insertType = entry.blockType!;
+     String focusBlockId = blockId;
+ 
++    if (reference != null) {
++      final card = reference.toNode(id: isEmpty ? blockId : null);
++      if (isEmpty) {
++        widget.controller.update(blockId, card);
++      } else {
++        widget.controller.insertSibling(blockId, card);
++      }
++      // Reference blocks have no text cursor. Continue in a real paragraph.
++      final next = BlockNode(
++        type: BlockTypes.paragraph,
++        delta: TextDelta.empty(),
++      );
++      widget.controller.insertSibling(card.id, next);
++      widget.controller.collapseSelection(next.id, 0);
++      entry.config.onSelected();
++      return;
++    }
++
+     if (isEmpty) {
+       // Structural / non-text-like targets cannot use transformType (canTurnInto
+       // rejects them — e.g. /divider was a silent no-op).
+@@ -697,7 +735,8 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+     double overlayHeight,
+   ) {
+     const gap = 6.0;
+-    final width = math.min(_menuWidth, bounds.width);
++    final pending = _pendingReference;
++    final width = math.min(pending == null ? _menuWidth : 348.0, bounds.width);
+     final left = anchor.left.clamp(
+       bounds.left,
+       math.max(bounds.left, bounds.right - width),
+@@ -719,7 +758,14 @@ class SlashCommandMenuState extends State<SlashCommandMenu> {
+         elevated: true,
+         child: ConstrainedBox(
+           constraints: BoxConstraints(maxHeight: height),
+-          child: _filtered.isEmpty
++          child: pending != null
++              ? ReferenceEditor(
++                  type: pending.blockType!,
++                  actions: BlockEditorScope.maybeOf(context)?.referenceActions,
++                  onCancel: _dismiss,
++                  onAccept: (value) => _commit(pending, value),
++                )
++              : _filtered.isEmpty
+               ? Padding(
+                   padding: const EdgeInsets.symmetric(
+                     horizontal: 16,
+diff --git a/packages/block_editor/test/markdown/reference_block_test.dart b/packages/block_editor/test/markdown/reference_block_test.dart
+new file mode 100644
+index 0000000..cec0d67
+--- /dev/null
++++ b/packages/block_editor/test/markdown/reference_block_test.dart
+@@ -0,0 +1,97 @@
++import 'package:block_editor/block_editor.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  for (final kind in ['link', 'file', 'image', 'video', 'youtube']) {
++    test(
++      '$kind keeps its type, destination and label across Markdown edits',
++      () {
++        final input = kind == 'youtube'
++            ? 'https://youtu.be/abcdefghijk?t=45'
++            : 'assets/field notes (1).png';
++        final ref = BlockReference.parse(kind, input, 'Review [draft]');
++        final block = ref.toNode();
++        final source = BlockMarkdownCodec.encode(BlockDocument([block]));
++        expect(
++          source,
++          contains(
++            kind == 'youtube'
++                ? 'youtu.be/abcdefghijk?t=45'
++                : 'assets/field%20notes%20%281%29.png',
++          ),
++        );
++        final doc = BlockMarkdownCodec.decode('Hello\n$source\nNext');
++        expect(doc.blocks.map((b) => b.type), ['paragraph', kind, 'paragraph']);
++        final loaded = doc.blocks[1];
++        expect(loaded.attributes['url'], ref.target);
++        expect(
++          loaded.attributes[kind == 'image' ? 'alt' : 'title'],
++          'Review [draft]',
++        );
++        expect(
++          BlockMarkdownCodec.encodeNormalized(BlockDocument([loaded])),
++          source,
++        );
++        expect(BlockMarkdownCodec.encode(doc), 'Hello\n$source\nNext');
++      },
++    );
++  }
++  test('URL validation accepts YouTube IDs, watch URLs, shorts and embeds', () {
++    for (final input in [
++      'abcdefghijk',
++      'https://www.youtube.com/watch?v=abcdefghijk',
++      'https://youtube.com/shorts/abcdefghijk',
++      'https://www.youtube-nocookie.com/embed/abcdefghijk',
++    ]) {
++      expect(
++        BlockReference.parse(
++          'youtube',
++          input,
++          '',
++        ).toNode().attributes['videoId'],
++        'abcdefghijk',
++      );
++    }
++  });
++  test(
++    'bad targets stay out of the document and ordinary links stay inline',
++    () {
++      for (final input in [
++        '',
++        'https://',
++        'javascript:alert(1)',
++        'data:text/plain,hello',
++        '//example.test',
++        'one\ntwo',
++        'file://server/share',
++        'http://hello world',
++        'https://x@y.test',
++      ]) {
++        expect(
++          () => BlockReference.parse('link', input, ''),
++          throwsFormatException,
++          reason: input,
++        );
++      }
++      for (final input in [
++        'https://notyoutube.com/watch?v=abcdefghijk',
++        'https://youtube.com/watch?v=xyz',
++        'https://youtube.com/playlist?list=abcdefghijk',
++      ]) {
++        expect(
++          () => BlockReference.parse('youtube', input, ''),
++          throwsFormatException,
++        );
++      }
++      for (final line in [
++        '[doc](note.md)',
++        '[link](https://example.org)',
++        '[x](javascript:abc) <!-- vten:file -->',
++      ]) {
++        final doc = BlockMarkdownCodec.decode(line);
++        expect(doc.blocks.single.type, 'paragraph');
++        expect(BlockMarkdownCodec.encode(doc), line);
++      }
++    },
++  );
++}
+diff --git a/plan.md b/plan.md
+index d20ee21..be74faf 100644
+--- a/plan.md
++++ b/plan.md
+@@ -1,5 +1,7 @@
+ # VT-114 Markdown file typography
+ 
++- [x] Collect destinations before confirming Link, Image, Video, File and YouTube. Preserve editable cards across Markdown reloads and focus the first body cell of a new table.
++
+ - [x] Make the slash menu easier to scan, anchor it beside the typed slash and verify insertion, conversion and keyboard selection in a split editor.
+ 
+ - [x] Preview row and column moves in the grid and commit once on drop. Exercise unequal dimensions, cancellation and undo.

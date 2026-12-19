@@ -1,6 +1,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:block_editor/block_editor.dart';
@@ -25,6 +26,8 @@ class BlockActionMenu extends StatefulWidget {
     required this.blockId,
     required this.globalPosition,
     required this.onDismiss,
+    this.markdownOnly = false,
+    this.editorKey,
   });
 
   /// The controller used to perform block operations.
@@ -38,6 +41,8 @@ class BlockActionMenu extends StatefulWidget {
 
   /// Called when the menu should be dismissed.
   final VoidCallback onDismiss;
+  final bool markdownOnly;
+  final GlobalKey? editorKey;
 
   @override
   State<BlockActionMenu> createState() => _BlockActionMenuState();
@@ -65,19 +70,6 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
   void dispose() {
     _focusNode.dispose();
     super.dispose();
-  }
-
-  Offset _clampedPosition(
-    BuildContext context,
-    Offset raw,
-    double menuWidth,
-    double menuHeight,
-  ) {
-    final screen = MediaQuery.of(context).size;
-    return Offset(
-      raw.dx.clamp(8.0, screen.width - menuWidth - 8.0),
-      raw.dy.clamp(8.0, screen.height - menuHeight - 8.0),
-    );
   }
 
   void _selectNode(BlockNode node) {
@@ -122,23 +114,26 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
       return;
     }
     final fragment = _blockLinkFragment(node);
+    if (fragment == null) return;
     unawaited(Clipboard.setData(ClipboardData(text: '#$fragment')));
     widget.onDismiss();
   }
 
-  String _blockLinkFragment(BlockNode node) {
-    if (node.type.startsWith('heading')) {
-      final text = (node.delta?.plainText ?? '').trim().toLowerCase();
-      if (text.isNotEmpty) {
-        final slug = text
-            .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
-            .replaceAll(RegExp(r'\s+'), '-')
-            .replaceAll(RegExp(r'-+'), '-')
-            .replaceAll(RegExp(r'^-|-$'), '');
-        if (slug.isNotEmpty) return slug;
+  String? _blockLinkFragment(BlockNode node) {
+    if (TocBlockWidget.isHeadingType(node.type)) {
+      final title = node.delta?.plainText.trim() ?? '';
+      final slug = TocBlockWidget.slugify(title);
+      if (title.isNotEmpty &&
+          (!widget.markdownOnly ||
+              TocBlockWidget.uniqueHeading(
+                    widget.controller.document,
+                    slug,
+                  )?.id ==
+                  node.id)) {
+        return slug;
       }
     }
-    return 'block-${node.id}';
+    return widget.markdownOnly ? null : 'block-${node.id}';
   }
 
   void _delete() {
@@ -220,15 +215,27 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
 
   @override
   Widget build(BuildContext context) {
-    const mainMenuHeight = 9 * 40.0 + 8.0;
     final editorTheme = BlockEditorThemeData.fromContext(context);
-    final pos = _clampedPosition(
-      context,
-      widget.globalPosition,
-      _menuWidth,
-      mainMenuHeight,
+    final pane = widget.editorKey?.currentContext?.findRenderObject();
+    final screen = Offset.zero & MediaQuery.sizeOf(context);
+    final area =
+        (pane is RenderBox && pane.hasSize
+                ? screen.intersect(pane.localToGlobal(Offset.zero) & pane.size)
+                : screen)
+            .deflate(8);
+    if (area.isEmpty) return const SizedBox.shrink();
+    final width = math.min(_menuWidth, area.width);
+    final height = math.min(widget.markdownOnly ? 360.0 : 480.0, area.height);
+    final anchor = widget.globalPosition;
+    final pos = Offset(
+      anchor.dx.clamp(area.left, math.max(area.left, area.right - width)),
+      anchor.dy.clamp(area.top, math.max(area.top, area.bottom - height)),
     );
-
+    final subWidth = _showAlign ? _alignWidth : _turnIntoWidth;
+    final leftFits = pos.dx - 4 - subWidth >= area.left;
+    final rightFits = pos.dx + width + 4 + subWidth <= area.right;
+    final compact = !leftFits && !rightFits;
+    final subLeft = rightFits ? pos.dx + width + 4 : pos.dx - subWidth - 4;
     final blocks = widget.controller.siblingsOf(widget.blockId);
     final index = blocks.indexWhere((b) => b.id == widget.blockId);
     final canMoveUp = index > 0;
@@ -250,117 +257,138 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
         Positioned(
           left: pos.dx,
           top: pos.dy,
-          width: _menuWidth,
+          width: width,
           child: Focus(
             focusNode: _focusNode,
             onKeyEvent: _handleKey,
-            child: BlockEditorPopupSurface(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _ActionItem(
-                    icon: Icons.select_all,
-                    label: 'Select block',
-                    onTap: _selectBlock,
-                  ),
-                  _ActionItem(
-                    icon: Icons.content_copy,
-                    label: 'Copy Markdown',
-                    onTap: _copyMarkdown,
-                  ),
-                  _ActionItem(
-                    icon: Icons.link,
-                    label: 'Copy link to block',
-                    onTap: _copyLinkToBlock,
-                  ),
-                  _ActionItem(
-                    icon: Icons.delete_outline,
-                    label: 'Delete block',
-                    isDestructive: true,
-                    onTap: _delete,
-                  ),
-                  _ActionItem(
-                    icon: Icons.copy_outlined,
-                    label: 'Duplicate block',
-                    onTap: _duplicate,
-                  ),
-                  _ActionItem(
-                    icon: Icons.transform_outlined,
-                    label: 'Turn into',
-                    trailing: Icon(
-                      Icons.chevron_right,
-                      size: 16,
-                      color: editorTheme.mutedForeground,
-                    ),
-                    onTap: () => setState(() {
-                      _showAlign = false;
-                      _showTurnInto = !_showTurnInto;
-                    }),
-                  ),
-                  _ActionItem(
-                    icon: Icons.format_align_left,
-                    label: 'Align',
-                    enabled: canAlign,
-                    trailing: Icon(
-                      Icons.chevron_right,
-                      size: 16,
-                      color: editorTheme.mutedForeground,
-                    ),
-                    onTap: canAlign
-                        ? () => setState(() {
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: height),
+              child: BlockEditorPopupSurface(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: SingleChildScrollView(
+                  key: ValueKey((
+                    _showTurnInto && compact,
+                    _showAlign && compact,
+                  )),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (compact && (_showTurnInto || _showAlign)) ...[
+                        _ActionItem(
+                          icon: Icons.chevron_left,
+                          label: 'Back',
+                          onTap: () => setState(() {
+                            _showAlign = false;
                             _showTurnInto = false;
-                            _showAlign = !_showAlign;
-                          })
-                        : null,
+                          }),
+                        ),
+                        if (_showTurnInto) ..._buildTurnIntoItems(),
+                        if (_showAlign)
+                          _AlignSubmenu(
+                            activeAlignment: activeAlignment,
+                            onSelect: _alignBlock,
+                          ),
+                      ] else ...[
+                        _ActionItem(
+                          icon: Icons.select_all,
+                          label: 'Select block',
+                          onTap: _selectBlock,
+                        ),
+                        _ActionItem(
+                          icon: Icons.content_copy,
+                          label: 'Copy Markdown',
+                          onTap: _copyMarkdown,
+                        ),
+                        if (activeNode != null &&
+                            _blockLinkFragment(activeNode) != null)
+                          _ActionItem(
+                            icon: Icons.link,
+                            label: 'Copy link to block',
+                            onTap: _copyLinkToBlock,
+                          ),
+                        _ActionItem(
+                          icon: Icons.copy_outlined,
+                          label: 'Duplicate block',
+                          onTap: _duplicate,
+                        ),
+                        _ActionItem(
+                          icon: Icons.transform_outlined,
+                          label: 'Turn into',
+                          trailing: Icon(
+                            Icons.chevron_right,
+                            size: 16,
+                            color: editorTheme.mutedForeground,
+                          ),
+                          onTap: () => setState(() {
+                            _showAlign = false;
+                            _showTurnInto = !_showTurnInto;
+                          }),
+                        ),
+                        if (!widget.markdownOnly)
+                          _ActionItem(
+                            icon: Icons.format_align_left,
+                            label: 'Align',
+                            enabled: canAlign,
+                            trailing: Icon(
+                              Icons.chevron_right,
+                              size: 16,
+                              color: editorTheme.mutedForeground,
+                            ),
+                            onTap: canAlign
+                                ? () => setState(() {
+                                    _showTurnInto = false;
+                                    _showAlign = !_showAlign;
+                                  })
+                                : null,
+                          ),
+                        _ActionItem(
+                          icon: Icons.arrow_upward,
+                          label: 'Move up',
+                          enabled: canMoveUp,
+                          onTap: canMoveUp ? _moveUp : null,
+                        ),
+                        _ActionItem(
+                          icon: Icons.arrow_downward,
+                          label: 'Move down',
+                          enabled: canMoveDown,
+                          onTap: canMoveDown ? _moveDown : null,
+                        ),
+                        Divider(height: 9, color: editorTheme.border),
+                        _ActionItem(
+                          icon: Icons.delete_outline,
+                          label: 'Delete block',
+                          isDestructive: true,
+                          onTap: _delete,
+                        ),
+                      ],
+                    ],
                   ),
-                  _ActionItem(
-                    icon: Icons.arrow_upward,
-                    label: 'Move up',
-                    enabled: canMoveUp,
-                    onTap: canMoveUp ? _moveUp : null,
-                  ),
-                  _ActionItem(
-                    icon: Icons.arrow_downward,
-                    label: 'Move down',
-                    enabled: canMoveDown,
-                    onTap: canMoveDown ? _moveDown : null,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        if (_showTurnInto)
-          Positioned(
-            left: (pos.dx + _menuWidth + 4.0).clamp(
-              8.0,
-              MediaQuery.of(context).size.width - _turnIntoWidth - 8.0,
-            ),
-            top: pos.dy,
-            width: _turnIntoWidth,
-            child: BlockEditorPopupSurface(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 300),
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  children: _buildTurnIntoItems(),
                 ),
               ),
             ),
           ),
-        if (_showAlign)
+        ),
+        if (!compact && (_showTurnInto || _showAlign))
           Positioned(
-            left: (pos.dx + _menuWidth + 4.0).clamp(
-              8.0,
-              MediaQuery.of(context).size.width - _alignWidth - 8.0,
-            ),
+            left: subLeft,
             top: pos.dy,
-            width: _alignWidth,
-            child: _AlignSubmenu(
-              activeAlignment: activeAlignment,
-              onSelect: _alignBlock,
+            width: subWidth,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: math.min(height, 300)),
+              child: _showTurnInto
+                  ? BlockEditorPopupSurface(
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        children: _buildTurnIntoItems(),
+                      ),
+                    )
+                  : SingleChildScrollView(
+                      child: _AlignSubmenu(
+                        activeAlignment: activeAlignment,
+                        onSelect: _alignBlock,
+                      ),
+                    ),
             ),
           ),
       ],
@@ -380,7 +408,7 @@ class _BlockActionMenuState extends State<BlockActionMenu> {
       }
       items.add(
         _ActionItem(
-          icon: Icons.transform_outlined,
+          icon: blockCommandIcons[target.type] ?? Icons.transform_outlined,
           label: target.label,
           onTap: () => _turnInto(target.type),
         ),

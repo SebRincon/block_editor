@@ -140,7 +140,9 @@ TextStyle _sourceEditorTextStyle(
   // Match prose body size; keep mono family from host/theme.
   return base.copyWith(
     color: base.color ?? markdownTheme.codeBlockForeground,
-    fontSize: body.fontSize ?? base.fontSize ?? 16,
+    fontSize: markdownTheme.fileLayout
+        ? markdownTheme.inlineCodeStyle.fontSize
+        : body.fontSize ?? base.fontSize ?? 16,
     height: body.height ?? base.height ?? 1.58,
     letterSpacing: 0,
   );
@@ -416,8 +418,9 @@ class _ParagraphWidgetState extends State<ParagraphWidget> {
                     child: Text(
                       "Type '/' for commands",
                       style: baseStyle.copyWith(
-                        color: editorTheme.mutedForeground.withValues(
-                          alpha: 0.55,
+                        color: Color.alphaBlend(
+                          editorTheme.foreground.withValues(alpha: 0.72),
+                          editorTheme.background,
                         ),
                       ),
                     ),
@@ -1715,9 +1718,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
     final splitPreview =
         !readOnly && _splitPreviewActive && widget.splitPreviewWhileEditing;
     final showPreview = readOnly || !_focusNode.hasFocus;
-    final source = _source.trim().isEmpty ? widget.emptyText : _source;
+    final source = _source;
     final splitMinHeight = math.max(
-      widget.label == 'mermaid' ? 260.0 : 164.0,
+      widget.label == 'mermaid' ? 100.0 : 52.0,
       _lineCount * _textLineHeight(textStyle) + 22.0,
     );
     final splitPreviewHeight = widget.splitPreviewHeightBuilder?.call(source);
@@ -1758,7 +1761,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
             ? outerConstraints.maxWidth
             : 800.0;
         // Mermaid: prefer wide enough for side-by-side edit/preview when room.
-        final target = widget.label == 'mermaid'
+        final target = (splitPreview || markdownTheme.fileLayout)
+            ? maxW
+            : widget.label == 'mermaid'
             ? math.max(comfortMin, math.min(maxW, 720.0))
             : math.max(sourceWidth + 48, comfortMin);
         final preferred = math.min(maxW, target).toDouble();
@@ -1831,7 +1836,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
                                   key: ValueKey(
                                     'block-editor-source-editor-${widget.blockId}',
                                   ),
-                                  height: splitPanelHeight,
+                                  height: constraints.maxWidth < 560
+                                      ? splitMinHeight
+                                      : splitPanelHeight,
                                   child: DecoratedBox(
                                     decoration: BoxDecoration(
                                       color: editorTheme.background.withValues(
@@ -1860,7 +1867,9 @@ class _PreviewSourceBlockState extends State<_PreviewSourceBlock> {
                                   key: ValueKey(
                                     'block-editor-source-preview-${widget.blockId}',
                                   ),
-                                  height: splitPanelHeight,
+                                  height: widget.label == 'math'
+                                      ? null
+                                      : splitPanelHeight,
                                   child: preview,
                                 );
                                 // Prefer side-by-side once there is room for two panels
@@ -2390,10 +2399,10 @@ class _MathPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final mathSource = _normalizedMathSource(source);
-    if (mathSource.isEmpty || source == 'Empty math block') {
+    if (mathSource.isEmpty) {
       return Center(
         child: Text(
-          source,
+          'Empty math block',
           textAlign: TextAlign.center,
           style: style.copyWith(
             color: markdownTheme.codeBlockMutedForeground,
@@ -2406,45 +2415,49 @@ class _MathPreview extends StatelessWidget {
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Math.tex(
-            mathSource,
-            mathStyle: MathStyle.display,
-            textStyle: TextStyle(
-              fontSize: displaySize.clamp(18.0, 28.0),
-              color: markdownTheme.codeBlockForeground,
-              height: 1.2,
-            ),
-            onErrorFallback: (error) {
-              // Retry once with common Markdown/KaTeX → TeX normalizations.
-              final retry = _softNormalizeMath(mathSource);
-              if (retry != mathSource) {
-                try {
-                  return Math.tex(
-                    retry,
-                    mathStyle: MathStyle.display,
-                    textStyle: TextStyle(
-                      fontSize: displaySize.clamp(18.0, 28.0),
-                      color: markdownTheme.codeBlockForeground,
-                      height: 1.2,
-                    ),
-                    onErrorFallback: (inner) => _MathErrorPreview(
-                      source: mathSource,
-                      message: inner.messageWithType,
-                      style: style,
-                    ),
-                  );
-                } catch (_) {
-                  // fall through
+        child: LayoutBuilder(
+          builder: (context, bounds) => SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Math.tex(
+              mathSource,
+              mathStyle: MathStyle.display,
+              textStyle: TextStyle(
+                fontSize: displaySize.clamp(18.0, 28.0),
+                color: markdownTheme.codeBlockForeground,
+                height: 1.2,
+              ),
+              onErrorFallback: (error) {
+                // Retry once with common Markdown/KaTeX → TeX normalizations.
+                final retry = _softNormalizeMath(mathSource);
+                if (retry != mathSource) {
+                  try {
+                    return Math.tex(
+                      retry,
+                      mathStyle: MathStyle.display,
+                      textStyle: TextStyle(
+                        fontSize: displaySize.clamp(18.0, 28.0),
+                        color: markdownTheme.codeBlockForeground,
+                        height: 1.2,
+                      ),
+                      onErrorFallback: (inner) => _MathErrorPreview(
+                        maxWidth: bounds.maxWidth,
+                        source: mathSource,
+                        message: inner.messageWithType,
+                        style: style,
+                      ),
+                    );
+                  } catch (_) {
+                    // fall through
+                  }
                 }
-              }
-              return _MathErrorPreview(
-                source: mathSource,
-                message: error.messageWithType,
-                style: style,
-              );
-            },
+                return _MathErrorPreview(
+                  maxWidth: bounds.maxWidth,
+                  source: mathSource,
+                  message: error.messageWithType,
+                  style: style,
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -2483,7 +2496,9 @@ String _softNormalizeMath(String source) {
 }
 
 class _MathErrorPreview extends StatelessWidget {
+  final double maxWidth;
   const _MathErrorPreview({
+    required this.maxWidth,
     required this.source,
     required this.message,
     required this.style,
@@ -2496,29 +2511,32 @@ class _MathErrorPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Invalid math',
-          style: style.copyWith(
-            color: markdownTheme.codeBlockForeground,
-            fontWeight: FontWeight.w700,
-            height: 1.25,
+    return SizedBox(
+      width: maxWidth.isFinite ? maxWidth : null,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Invalid math',
+            style: style.copyWith(
+              color: markdownTheme.codeBlockForeground,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+            ),
           ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          message,
-          style: style.copyWith(
-            color: markdownTheme.codeBlockMutedForeground,
-            height: 1.35,
+          const SizedBox(height: 4),
+          Text(
+            message,
+            style: style.copyWith(
+              color: markdownTheme.codeBlockMutedForeground,
+              height: 1.35,
+            ),
           ),
-        ),
-        const SizedBox(height: 6),
-        Text(source, style: style),
-      ],
+          const SizedBox(height: 6),
+          Text(source, style: style),
+        ],
+      ),
     );
   }
 }
@@ -2543,6 +2561,15 @@ class _MermaidPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+    if (source.trim().isEmpty) {
+      return Center(
+        child: Text(
+          'Empty Mermaid diagram',
+          textAlign: TextAlign.center,
+          style: style.copyWith(color: markdownTheme.codeBlockMutedForeground),
+        ),
+      );
+    }
     final diagram = _MermaidDiagramParser.parse(source);
     final paintSpec = _MermaidPaintSpec(
       surface: editorTheme.background,
@@ -2635,25 +2662,22 @@ class _MermaidSourceFallback extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        if (edges.isEmpty)
-          Text(source, style: style)
-        else
-          for (final edge in edges)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 5),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.account_tree_outlined,
-                    size: 14,
-                    color: markdownTheme.codeBlockMutedForeground,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(child: Text(edge, style: style)),
-                ],
-              ),
+        for (final edge in edges)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.account_tree_outlined,
+                  size: 14,
+                  color: markdownTheme.codeBlockMutedForeground,
+                ),
+                const SizedBox(width: 8),
+                Flexible(child: Text(edge, style: style)),
+              ],
             ),
+          ),
       ],
     );
   }
@@ -2952,7 +2976,7 @@ class _MermaidFlowDiagram implements _MermaidDiagram {
   void paint(Canvas canvas, Size size, _MermaidPaintSpec spec) {
     final rects = _layout(size);
     final edgePaint = Paint()
-      ..color = spec.border.withValues(alpha: 0.9)
+      ..color = spec.foreground.withValues(alpha: 0.68)
       ..strokeWidth = 1.4
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
@@ -3124,12 +3148,12 @@ class _MermaidSequenceDiagram implements _MermaidDiagram {
     final xs = _participantPositions(size.width);
     final participantById = {for (final p in participants) p.id: p};
     final linePaint = Paint()
-      ..color = spec.border.withValues(alpha: 0.82)
+      ..color = spec.foreground.withValues(alpha: 0.68)
       ..strokeWidth = 1.3
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
     final lifelinePaint = Paint()
-      ..color = spec.border.withValues(alpha: 0.5)
+      ..color = spec.foreground.withValues(alpha: 0.54)
       ..strokeWidth = 1
       ..style = PaintingStyle.stroke;
 
@@ -3756,6 +3780,7 @@ class _TableWidgetState extends State<TableWidget> {
   static const double _minRowHeight = 32;
   static const double _maxRowHeight = 360;
 
+  final _horizontal = ScrollController();
   final GlobalKey _tableShellKey = GlobalKey();
   final GlobalKey _tableKey = GlobalKey();
   _TableDrag? _drag;
@@ -3804,6 +3829,7 @@ class _TableWidgetState extends State<TableWidget> {
   @override
   void dispose() {
     _focusRequests?.cancel();
+    _horizontal.dispose();
     _resetDrag();
     super.dispose();
   }
@@ -3896,104 +3922,135 @@ class _TableWidgetState extends State<TableWidget> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: _crossAxisAlignmentForAttributes(widget.attributes),
         children: [
-          MouseRegion(
-            cursor: readOnly
-                ? SystemMouseCursors.basic
-                : SystemMouseCursors.text,
-            onEnter: readOnly
-                ? null
-                : (_) {
-                    if (!_hoveringTable) {
-                      _controlPortal.show();
-                      setState(() => _hoveringTable = true);
-                    }
-                  },
-            onExit: readOnly ? null : (_) => _leaveTable(),
-            child: _wrapReadonlyTap(
-              readOnly: readOnly,
-              child: OverlayPortal(
-                controller: _controlPortal,
-                overlayChildBuilder: (context) => !showControls
-                    ? const SizedBox.shrink()
-                    : _controlLayer(
-                        rowCount: effectiveRows.length,
-                        columnCount: columnCount,
-                        alignments: sourceAlignments,
-                        activeRowIndex: activeRowIndex,
-                        activeColumnIndex: activeColumnIndex,
-                      ),
-                child: CompositedTransformTarget(
-                  link: _gridLink,
-                  key: _tableShellKey,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(editorTheme.radiusSm),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: editorTheme.background,
-                        border: Border.all(
-                          color: markdownTheme.tableBorder,
-                          width: 1,
+          Padding(
+            // Reserve the part of the tool gutters missing from a compact
+            // document inset. This never changes when entering or leaving.
+            padding: markdownTheme.fileLayout && !readOnly
+                ? EdgeInsets.only(
+                    left: math.max(
+                      0,
+                      _rowHandleGutter - markdownTheme.pagePadding.left,
+                    ),
+                    right: math.max(
+                      0,
+                      _edgeAddGutter - markdownTheme.pagePadding.right,
+                    ),
+                  )
+                : EdgeInsets.zero,
+            child: MouseRegion(
+              cursor: readOnly
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.text,
+              onEnter: readOnly
+                  ? null
+                  : (_) {
+                      if (!_hoveringTable) {
+                        _controlPortal.show();
+                        setState(() => _hoveringTable = true);
+                      }
+                    },
+              onExit: readOnly ? null : (_) => _leaveTable(),
+              child: _wrapReadonlyTap(
+                readOnly: readOnly,
+                child: OverlayPortal(
+                  controller: _controlPortal,
+                  overlayChildBuilder: (context) => !showControls
+                      ? const SizedBox.shrink()
+                      : _controlLayer(
+                          rowCount: effectiveRows.length,
+                          columnCount: columnCount,
+                          alignments: sourceAlignments,
+                          activeRowIndex: activeRowIndex,
+                          activeColumnIndex: activeColumnIndex,
                         ),
-                        borderRadius: BorderRadius.circular(
-                          editorTheme.radiusSm,
+                  child: CompositedTransformTarget(
+                    link: _gridLink,
+                    key: _tableShellKey,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: editorTheme.background,
+                          border: Border.all(
+                            color: markdownTheme.tableBorder,
+                            width: 1,
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            editorTheme.radiusSm,
+                          ),
                         ),
-                      ),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        // No rubber-band bounce on wide tables (match IDE).
-                        physics: const ClampingScrollPhysics(
-                          parent: RangeMaintainingScrollPhysics(),
-                        ),
-                        child: Table(
-                          key: _tableKey,
-                          defaultColumnWidth: const IntrinsicColumnWidth(),
-                          columnWidths: {
-                            for (var column = 0; column < columnCount; column++)
-                              if (_columnWidths[columnOrder[column]] != null)
-                                column: FixedColumnWidth(
-                                  _columnWidths[columnOrder[column]]!,
-                                ),
-                          },
-                          border: TableBorder(
-                            horizontalInside: BorderSide(
-                              color: markdownTheme.tableBorder,
-                              width: 0.8,
+                        child: RawScrollbar(
+                          controller: _horizontal,
+                          thumbVisibility: true,
+                          thickness: 4,
+                          radius: const Radius.circular(4),
+                          thumbColor: editorTheme.mutedForeground.withValues(
+                            alpha: .62,
+                          ),
+                          child: SingleChildScrollView(
+                            controller: _horizontal,
+                            scrollDirection: Axis.horizontal,
+                            // No rubber-band bounce on wide tables (match IDE).
+                            physics: const ClampingScrollPhysics(
+                              parent: RangeMaintainingScrollPhysics(),
                             ),
-                            verticalInside: BorderSide(
-                              color: markdownTheme.tableBorder,
-                              width: 0.8,
+                            child: Table(
+                              key: _tableKey,
+                              defaultColumnWidth: const IntrinsicColumnWidth(),
+                              columnWidths: {
+                                for (
+                                  var column = 0;
+                                  column < columnCount;
+                                  column++
+                                )
+                                  if (_columnWidths[columnOrder[column]] !=
+                                      null)
+                                    column: FixedColumnWidth(
+                                      _columnWidths[columnOrder[column]]!,
+                                    ),
+                              },
+                              border: TableBorder(
+                                horizontalInside: BorderSide(
+                                  color: markdownTheme.tableBorder,
+                                  width: 0.8,
+                                ),
+                                verticalInside: BorderSide(
+                                  color: markdownTheme.tableBorder,
+                                  width: 0.8,
+                                ),
+                              ),
+                              children: [
+                                _buildRow(
+                                  context,
+                                  cells: effectiveHeaders,
+                                  columnOrder: columnOrder,
+                                  columnCount: columnCount,
+                                  rowIndex: -1,
+                                  header: true,
+                                  readOnly: readOnly,
+                                  rowCount: effectiveRows.length,
+                                  activeRowIndex: activeRowIndex,
+                                  activeColumnIndex: activeColumnIndex,
+                                  alignments: sourceAlignments,
+                                  showCrossBand: showCrossBand,
+                                ),
+                                for (final index in rowOrder)
+                                  _buildRow(
+                                    context,
+                                    cells: effectiveRows[index],
+                                    columnOrder: columnOrder,
+                                    columnCount: columnCount,
+                                    rowIndex: index,
+                                    readOnly: readOnly,
+                                    rowCount: effectiveRows.length,
+                                    activeRowIndex: activeRowIndex,
+                                    activeColumnIndex: activeColumnIndex,
+                                    alignments: sourceAlignments,
+                                    showCrossBand: showCrossBand,
+                                  ),
+                              ],
                             ),
                           ),
-                          children: [
-                            _buildRow(
-                              context,
-                              cells: effectiveHeaders,
-                              columnOrder: columnOrder,
-                              columnCount: columnCount,
-                              rowIndex: -1,
-                              header: true,
-                              readOnly: readOnly,
-                              rowCount: effectiveRows.length,
-                              activeRowIndex: activeRowIndex,
-                              activeColumnIndex: activeColumnIndex,
-                              alignments: sourceAlignments,
-                              showCrossBand: showCrossBand,
-                            ),
-                            for (final index in rowOrder)
-                              _buildRow(
-                                context,
-                                cells: effectiveRows[index],
-                                columnOrder: columnOrder,
-                                columnCount: columnCount,
-                                rowIndex: index,
-                                readOnly: readOnly,
-                                rowCount: effectiveRows.length,
-                                activeRowIndex: activeRowIndex,
-                                activeColumnIndex: activeColumnIndex,
-                                alignments: sourceAlignments,
-                                showCrossBand: showCrossBand,
-                              ),
-                          ],
                         ),
                       ),
                     ),
@@ -4597,7 +4654,8 @@ class _TableWidgetState extends State<TableWidget> {
     if (grid == null || !grid.hasSize) return const SizedBox.shrink();
     final global = grid.localToGlobal(Offset.zero);
     final size = grid.size;
-    final edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
+    var edgeRoom = MediaQuery.sizeOf(context).width - global.dx - size.width;
+    var leftRoom = global.dx;
     // A split pane can start well inside the window. Prefer the free side
     // of the document viewport so the row grip does not cover its divider.
     final viewport = Scrollable.maybeOf(
@@ -4605,11 +4663,13 @@ class _TableWidgetState extends State<TableWidget> {
       axis: Axis.vertical,
     )?.context.findRenderObject();
     var flipRow = global.dx < _rowHandleGutter;
-    if (!flipRow && viewport is RenderBox && viewport.hasSize) {
+    if (viewport is RenderBox && viewport.hasSize) {
       final x = viewport.globalToLocal(global).dx;
       final room = viewport.size.width - x - size.width;
+      leftRoom = x;
+      edgeRoom = room;
       flipRow =
-          x < _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
+          x <= _rowHandleGutter && room >= _rowHandleGutter + _edgeAddGutter;
     }
     var dragBounds = (Offset.zero & size).inflate(18);
     if (_drag != null && viewport is RenderBox && viewport.hasSize) {
@@ -4671,6 +4731,7 @@ class _TableWidgetState extends State<TableWidget> {
                               flipRow: flipRow,
                               flipColumn: flipColumn,
                               edgeRoom: edgeRoom,
+                              leftRoom: leftRoom,
                             ),
                           ),
                         ),
@@ -4709,6 +4770,7 @@ class _TableWidgetState extends State<TableWidget> {
     required bool flipRow,
     required bool flipColumn,
     required double edgeRoom,
+    required double leftRoom,
   }) {
     final overlays = <Widget>[];
     final maxTop = math.max(0.0, shellSize.height - _controlHeight);
@@ -4760,12 +4822,18 @@ class _TableWidgetState extends State<TableWidget> {
     if (activeColumnIndex != null && _activeColumnRect != null) {
       final column = activeColumnIndex;
       final rect = _activeColumnRect!.shift(gridRect.topLeft);
-      final maxLeft = shellSize.width > _columnControlWidth
-          ? shellSize.width - _columnControlWidth
-          : 0.0;
+      final minLeft = math.max(0.0, tableLeft - leftRoom + 2);
+      final maxLeft = math.max(
+        minLeft,
+        math.min(shellSize.width, tableRight + edgeRoom - 2) -
+            _columnControlWidth,
+      );
       overlays.add(
         Positioned(
-          left: (rect.center.dx - _columnControlWidth / 2).clamp(0.0, maxLeft),
+          left: (rect.center.dx - _columnControlWidth / 2).clamp(
+            minLeft,
+            maxLeft,
+          ),
           top: flipColumn
               ? tableBottom + _controlGap
               : (rect.top - _controlHeight - _controlGap).clamp(0.0, maxTop),
@@ -4850,7 +4918,10 @@ class _TableWidgetState extends State<TableWidget> {
       // Notion: row grip + actions sit on the LEFT of the grid.
       final left = flipRow
           ? math.min(tableRight + 2, tableRight + edgeRoom - _rowControlWidth)
-          : math.max(2.0, (_rowHandleGutter - _rowControlWidth) / 2);
+          : math.max(
+              tableLeft - leftRoom + 2,
+              (_rowHandleGutter - _rowControlWidth) / 2,
+            );
       overlays.add(
         Positioned(
           left: left,

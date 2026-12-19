@@ -116,9 +116,7 @@ class _ReferenceCardState extends State<ReferenceCard> {
     final openLabel = type == BlockTypes.youtube
         ? 'Watch on YouTube'
         : 'Open ${name.toLowerCase()}';
-    final subtitle = _failed
-        ? 'Could not open this destination'
-        : target.replaceAll('%20', ' ');
+    final subtitle = target.replaceAll('%20', ' ');
     return Container(
       constraints: const BoxConstraints(maxWidth: 520),
       decoration: BoxDecoration(
@@ -149,36 +147,48 @@ class _ReferenceCardState extends State<ReferenceCard> {
                     cursor: canOpen
                         ? SystemMouseCursors.click
                         : MouseCursor.defer,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: canOpen ? () => _open(scope) : null,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.smallStyle.copyWith(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                              color: t.foreground,
-                            ),
-                          ),
-                          if (subtitle.isNotEmpty && subtitle != title)
+                    child: BlockEditorTooltip(
+                      message: subtitle == title ? title : '$title\n$subtitle',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: canOpen ? () => _open(scope) : null,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
                             Text(
-                              subtitle,
+                              title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: t.xSmallStyle.copyWith(
-                                fontSize: 12,
-                                color: _failed
-                                    ? t.destructive
-                                    : t.mutedForeground,
+                              style: t.smallStyle.copyWith(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                color: t.foreground,
                               ),
                             ),
-                        ],
+                            if (subtitle.isNotEmpty && subtitle != title)
+                              Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.xSmallStyle.copyWith(
+                                  fontSize: 12,
+                                  color: t.mutedForeground,
+                                ),
+                              ),
+                            if (_failed)
+                              Semantics(
+                                liveRegion: true,
+                                child: Text(
+                                  'Could not open this destination',
+                                  style: t.xSmallStyle.copyWith(
+                                    fontSize: 12,
+                                    color: t.destructive,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

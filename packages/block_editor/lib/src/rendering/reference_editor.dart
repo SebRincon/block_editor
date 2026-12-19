@@ -20,10 +20,18 @@ class ReferenceEditor extends StatefulWidget {
     required this.onCancel,
     required this.onAccept,
     this.initial,
+    this.inlineTarget,
+    this.onRemove,
+    this.onFragment,
     this.actions,
   });
   final String type;
   final BlockNode? initial;
+
+  /// Non-null when editing the URL of a text selection. Its label is the text.
+  final String? inlineTarget;
+  final VoidCallback? onRemove;
+  final ValueChanged<String>? onFragment;
   final BlockReferenceActions? actions;
   final VoidCallback onCancel;
   final ValueChanged<BlockReference> onAccept;
@@ -33,7 +41,7 @@ class ReferenceEditor extends StatefulWidget {
 
 class _ReferenceEditorState extends State<ReferenceEditor> {
   late final _target = TextEditingController(
-    text: widget.initial?.attributes['url'] as String?,
+    text: widget.inlineTarget ?? widget.initial?.attributes['url'] as String?,
   );
   late final _label = TextEditingController(
     text:
@@ -69,6 +77,14 @@ class _ReferenceEditorState extends State<ReferenceEditor> {
 
   void _submit() {
     if (_picking) return;
+    final target = _target.text.trim();
+    if (widget.inlineTarget != null &&
+        target.startsWith('#') &&
+        target.length > 1 &&
+        !target.contains(RegExp(r'[\s()]'))) {
+      widget.onFragment?.call(target);
+      return;
+    }
     try {
       widget.onAccept(
         BlockReference.parse(widget.type, _target.text, _label.text),
@@ -289,14 +305,14 @@ class _ReferenceEditorState extends State<ReferenceEditor> {
                 ],
                 const SizedBox(height: 8),
                 OverflowBar(
-                  alignment: _showLabel
+                  alignment: _showLabel || widget.inlineTarget != null
                       ? MainAxisAlignment.end
                       : MainAxisAlignment.spaceBetween,
                   overflowAlignment: OverflowBarAlignment.end,
                   overflowSpacing: 4,
                   spacing: 4,
                   children: [
-                    if (!_showLabel)
+                    if (!_showLabel && widget.inlineTarget == null)
                       action(
                         labelHint,
                         _picking
@@ -312,9 +328,15 @@ class _ReferenceEditorState extends State<ReferenceEditor> {
                       spacing: 4,
                       runSpacing: 4,
                       children: [
+                        if (widget.inlineTarget?.isNotEmpty == true)
+                          action('Remove', widget.onRemove),
                         action('Cancel', widget.onCancel),
                         action(
-                          widget.initial == null ? 'Insert' : 'Save',
+                          widget.inlineTarget != null
+                              ? 'Apply'
+                              : widget.initial == null
+                              ? 'Insert'
+                              : 'Save',
                           _picking ? null : _submit,
                           primary: true,
                         ),

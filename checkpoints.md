@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-18 · Markdown editor controls and block presentation
+
+### Scope
+
+CodeForge opts into Markdown-only controls. A file toolbar offers bold, italic, strike, inline code, highlight and inline links. The overflow menu exposes remaining tools in narrow panes. Rich-text clients retain underline, color and alignment. Default color clears the attribute. The inline form owns its text controller until unmount, follows the selection and returns focus to the document. Unique heading fragments replace ephemeral paragraph IDs in the file menu. The block menu scrolls and uses a Back row where submenus cannot fit.
+
+### Measured result
+
+A 280 px pane keeps the grip in the page inset and table controls inside the split. At 320 and 383 px tall the action menu opens without an invalid clamp. An empty diagram has one message. A one-line formula in the narrow Mac window occupied about 140 px while editing, down from 388 px. Callouts span the column and titles wrap without introducing extra Markdown lines.
+
+### Verification
+
+952 package tests passed and package analysis was clean. Coverage includes foreground and background reset across undo and redo, ambiguous and multilingual headings, narrow conversion menus and the updated diagram baseline. The host visual suite measures table bounds and tests Apply, Cancel, Enter and Escape at 280 and 520 px. See the desktop VT-114 review in specs/108-markdown-block-editor for macOS window captures.
+
 ## 2026-12-18 · Compact destination popup
 
 ### Scope

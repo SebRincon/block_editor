@@ -9,6 +9,9 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Unreleased — 2026-12-18
 
+- Show only formatting that a Markdown file can save. Open inline links beside the selection. Use a More menu and compact block grips in narrow panes. Clear a color back to the inherited style in rich text.
+- Keep table controls inside the document and show horizontal overflow. Wrap warning titles and formula errors, align the contents list, improve diagram contrast and preserve file paths when opening fails.
+
 - Keep the address popup the width of the slash menu. Browse inside the field and expand the optional text only when needed.
 
 - Ask for a destination before inserting a link, image, file, video or YouTube block. Keep the URL and label editable across Markdown reloads. Send the first keystrokes after `/table` to the first body cell.

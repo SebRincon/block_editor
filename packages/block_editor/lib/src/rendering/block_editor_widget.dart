@@ -109,6 +109,7 @@ class BlockEditorWidget extends StatefulWidget {
     this.variables = const {},
     this.toolbarBreakpoint = 768.0,
     this.showFormattingToolbar = true,
+    this.markdownOnly = false,
     this.agentBlockId,
     this.onPasteText,
     this.slashCommandAllowlist,
@@ -167,6 +168,9 @@ class BlockEditorWidget extends StatefulWidget {
   /// this to false to avoid showing a duplicate floating toolbar.
   final bool showFormattingToolbar;
 
+  /// Expose only actions that can be saved in a Markdown file.
+  final bool markdownOnly;
+
   /// Paints a noninteractive agent marker beside this block. The host owns
   /// the lifetime of the signal and all edit permissions.
   final ValueListenable<String?>? agentBlockId;
@@ -217,6 +221,24 @@ class BlockEditorWidget extends StatefulWidget {
 
   /// Optional configuration for link cards.
   final LinkBlockConfig? linkConfig;
+
+  /// Current selected text in global coordinates, for a host toolbar.
+  /// A recycled or off-screen row has no reliable anchor.
+  static Rect? selectionAnchor(GlobalKey key) {
+    final state = key.currentState;
+    if (state is! _BlockEditorWidgetState) return null;
+    final selection = state.widget.controller.selection;
+    if (selection is! ExpandedSelection) return null;
+    final range = selection.resolveOrder(
+      state.widget.controller.document.flatten().map((b) => b.id).toList(),
+    );
+    final start = range.start;
+    return state._glyphBounds(
+      start.blockId,
+      start.offset,
+      start.blockId == range.end.blockId ? range.end.offset : start.offset + 1,
+    );
+  }
 
   @override
   State<BlockEditorWidget> createState() => _BlockEditorWidgetState();
@@ -290,6 +312,13 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     return KeyboardShortcutHandler(
       controller: widget.controller,
       ops: _ops,
+      keymap: widget.markdownOnly
+          ? EditorKeymap(
+              bindings: EditorKeymap.standard.bindings.where(
+                (b) => b.commandId != EditorCommandIds.formatUnderline,
+              ),
+            )
+          : EditorKeymap.standard,
       commandRegistry: _createCommandRegistry(),
       onPostCommand: _handlePostCommand,
     );
@@ -484,6 +513,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   @override
   void didUpdateWidget(BlockEditorWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.markdownOnly != widget.markdownOnly) {
+      _shortcuts = _createShortcutHandler();
+    }
     if (oldWidget.readOnly != widget.readOnly && widget.readOnly) {
       _closeIMEConnection();
     }
@@ -743,6 +775,10 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
   Rect? _slashAnchor() {
     final id = _slashTriggerBlockId;
     if (id == null || _slashTriggerOffset < 1) return null;
+    return _glyphBounds(id, _slashTriggerOffset - 1, _slashTriggerOffset);
+  }
+
+  Rect? _glyphBounds(String id, int start, int end) {
     final renderer = _findRichTextRenderer(id);
     if (renderer == null) return null;
     RenderParagraph? paragraph;
@@ -760,16 +796,15 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     visit(root);
     final text = paragraph;
     if (text == null || !text.hasSize) return null;
-    final offset = modelToVisualOffset(
-      renderer.widget.delta,
-      _slashTriggerOffset - 1,
-      widget.variables,
-    );
+    int visual(int index) =>
+        modelToVisualOffset(renderer.widget.delta, index, widget.variables);
     final boxes = text.getBoxesForSelection(
-      TextSelection(baseOffset: offset, extentOffset: offset + 1),
+      TextSelection(baseOffset: visual(start), extentOffset: visual(end)),
     );
     if (boxes.isEmpty) return null;
-    final box = boxes.first.toRect();
+    final box = boxes
+        .map((b) => b.toRect())
+        .reduce((a, b) => a.expandToInclude(b));
     return Rect.fromPoints(
       text.localToGlobal(box.topLeft),
       text.localToGlobal(box.bottomRight),
@@ -793,6 +828,24 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       _slashTriggerBlockId = null;
       _slashTriggerOffset = 0;
     });
+  }
+
+  void _openMarkdownLink(InlineLinkActivation link) {
+    if (link.target.startsWith('#')) {
+      final slug = Uri.tryParse(link.target)?.fragment;
+      if (slug != null) {
+        final heading = TocBlockWidget.uniqueHeading(
+          widget.controller.document,
+          slug,
+        );
+        if (heading != null) {
+          widget.controller.collapseSelection(heading.id, 0);
+          widget.controller.revealBlock(heading.id);
+          return;
+        }
+      }
+    }
+    widget.onInlineLinkActivated?.call(link);
   }
 
   void _showActionMenu(String blockId, Offset globalPosition) {
@@ -2622,72 +2675,87 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       widget.selectionColor ?? editorTheme.selection,
     );
 
-    final list = ListView.builder(
-      controller: _scrollController,
-      physics: const ClampingScrollPhysics(
-        parent: RangeMaintainingScrollPhysics(),
-      ),
-      padding: widget.padding,
-      itemCount: blocks.length,
-      itemBuilder: (context, index) {
-        // Text changes notify mounted items directly. A recycled row must
-        // still mount from the live document, not the builder's old snapshot.
-        final liveBlocks = widget.controller.document.blocks;
-        if (index >= liveBlocks.length) return null;
-        final rawNode = liveBlocks[index];
-        final blockKey = _keyForBlock(rawNode.id);
-        final number = rawNode.type == BlockTypes.numberedList
-            ? _resolveNumber(blocks, index)
-            : 1;
-        final node = rawNode.type == BlockTypes.numberedList
-            ? rawNode.copyWith(
-                attributes: {...rawNode.attributes, 'number': number},
-              )
-            : rawNode;
+    final list = LayoutBuilder(
+      builder: (context, constraints) {
+        // Fit the grip inside the existing page inset on compact file panes.
+        final compactGrip =
+            widget.markdownOnly &&
+            !widget.readOnly &&
+            widget.padding.left >= 20 &&
+            constraints.maxWidth - widget.padding.horizontal < 600;
+        return ListView.builder(
+          controller: _scrollController,
+          physics: const ClampingScrollPhysics(
+            parent: RangeMaintainingScrollPhysics(),
+          ),
+          padding: compactGrip
+              ? widget.padding.copyWith(left: widget.padding.left - 20)
+              : widget.padding,
+          itemCount: blocks.length,
+          itemBuilder: (context, index) {
+            // Text changes notify mounted items directly. A recycled row must
+            // still mount from the live document, not the builder's old snapshot.
+            final liveBlocks = widget.controller.document.blocks;
+            if (index >= liveBlocks.length) return null;
+            final rawNode = liveBlocks[index];
+            final blockKey = _keyForBlock(rawNode.id);
+            final number = rawNode.type == BlockTypes.numberedList
+                ? _resolveNumber(blocks, index)
+                : 1;
+            final node = rawNode.type == BlockTypes.numberedList
+                ? rawNode.copyWith(
+                    attributes: {...rawNode.attributes, 'number': number},
+                  )
+                : rawNode;
 
-        final spacing = _spacingForBlock(context, blocks, index);
-        final child = BlockDropTarget(
-          index: index,
-          blockId: rawNode.id,
-          onEvent: _handleEvent,
-          totalBlocks: blocks.length,
-          blockIdResolver: (dragIndex) =>
-              dragIndex < blocks.length ? blocks[dragIndex].id : null,
-          child: Padding(
-            padding: spacing,
-            child: BlockDragHandle(
+            final spacing = _spacingForBlock(context, blocks, index);
+            final child = BlockDropTarget(
               index: index,
               blockId: rawNode.id,
               onEvent: _handleEvent,
-              readOnly: widget.readOnly,
-              onActionMenuRequested: widget.readOnly ? null : _showActionMenu,
-              onAddBlockRequested: widget.readOnly
-                  ? null
-                  : () => _insertParagraphAfterBlock(rawNode.id),
-              feedbackWidget: BlockGhost(
-                node: rawNode,
-                width: _dragGhostMaxWidth(),
-              ),
-              child: KeyedSubtree(
-                key: blockKey,
-                child: _BlockItemWidget(
-                  agentBlockId: widget.agentBlockId,
-                  editorFocusNode: _focusNode,
-                  initialNode: node,
-                  controller: widget.controller,
-                  chromeListenable: _chrome,
-                  paintSelectionOverContent: _usesBlockLevelSelection(
-                    rawNode.type,
-                  ),
-                  cursorColor: cursorColor,
-                  selectionColor: selectionColor,
+              totalBlocks: blocks.length,
+              blockIdResolver: (dragIndex) =>
+                  dragIndex < blocks.length ? blocks[dragIndex].id : null,
+              child: Padding(
+                padding: spacing,
+                child: BlockDragHandle(
+                  compact: compactGrip,
+                  index: index,
+                  blockId: rawNode.id,
                   onEvent: _handleEvent,
+                  readOnly: widget.readOnly,
+                  onActionMenuRequested: widget.readOnly
+                      ? null
+                      : _showActionMenu,
+                  onAddBlockRequested: widget.readOnly
+                      ? null
+                      : () => _insertParagraphAfterBlock(rawNode.id),
+                  feedbackWidget: BlockGhost(
+                    node: rawNode,
+                    width: _dragGhostMaxWidth(),
+                  ),
+                  child: KeyedSubtree(
+                    key: blockKey,
+                    child: _BlockItemWidget(
+                      agentBlockId: widget.agentBlockId,
+                      editorFocusNode: _focusNode,
+                      initialNode: node,
+                      controller: widget.controller,
+                      chromeListenable: _chrome,
+                      paintSelectionOverContent: _usesBlockLevelSelection(
+                        rawNode.type,
+                      ),
+                      cursorColor: cursorColor,
+                      selectionColor: selectionColor,
+                      onEvent: _handleEvent,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+            return child;
+          },
         );
-        return child;
       },
     );
     final selectionSurface = Listener(
@@ -2751,6 +2819,8 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
           controller: widget.controller,
           blockId: _actionMenuBlockId ?? '',
           globalPosition: _actionMenuPosition,
+          markdownOnly: widget.markdownOnly,
+          editorKey: _editorKey,
           onDismiss: _hideActionMenu,
         ),
         child: focusedEditor,
@@ -2761,6 +2831,7 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
         ? OverlayPortal(
             controller: _toolbarController,
             overlayChildBuilder: (_) => FormattingToolbar(
+              markdownOnly: widget.markdownOnly,
               controller: widget.controller,
               ops: _ops,
               anchorKey: _anchorKeyForSelection(),
@@ -2780,7 +2851,9 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       cursorColor: cursorColor,
       selectionColor: selectionColor,
       onEmbeddedInputFocusChanged: _handleEmbeddedInputFocusChanged,
-      onInlineLinkActivated: widget.onInlineLinkActivated,
+      onInlineLinkActivated: widget.markdownOnly
+          ? _openMarkdownLink
+          : widget.onInlineLinkActivated,
       sourceEditingConfig: widget.sourceEditingConfig,
       referenceActions: widget.referenceActions,
       imageConfig: widget.imageConfig,

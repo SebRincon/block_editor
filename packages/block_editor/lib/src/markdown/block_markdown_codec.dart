@@ -1014,7 +1014,7 @@ abstract final class BlockMarkdownCodec {
       if (level == 0 || level > maxLevel) continue;
       final title = candidate.delta?.plainText.trim() ?? '';
       if (title.isEmpty) continue;
-      final slug = _slugifyHeading(title);
+      final slug = headingSlug(title);
       buffer
         ..writeln()
         ..write('${'  ' * (level - 1)}- [$title](#$slug)');
@@ -1022,11 +1022,13 @@ abstract final class BlockMarkdownCodec {
     return buffer.toString();
   }
 
-  static String _slugifyHeading(String text) {
+  /// Portable heading fragment. Duplicate headings require disambiguation
+  /// before a caller offers the user a permanent link.
+  static String headingSlug(String text) {
     final slug = text
         .trim()
         .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\s-]'), '')
+        .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}_\s-]', unicode: true), '')
         .replaceAll(RegExp(r'\s+'), '-')
         .replaceAll(RegExp(r'-+'), '-')
         .replaceAll(RegExp(r'^-|-$'), '');

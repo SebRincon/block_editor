@@ -32,6 +32,58 @@ void _expand(BlockController ctrl, String id, int start, int end) {
 }
 
 void main() {
+  for (final background in [false, true]) {
+    testWidgets(
+      'Default clears only the selected color (background $background)',
+      (t) async {
+        final c = _ctrl([
+          _para(
+            'a',
+            'hello',
+            attrs: const InlineAttributes(
+              bold: true,
+              color: '#dc2626',
+              backgroundColor: '#64748b',
+            ),
+          ),
+        ]);
+        addTearDown(c.dispose);
+        _expand(c, 'a', 1, 4);
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: FormattingToolbarControls(
+                controller: c,
+                ops: EditorEditingOperations(c),
+              ),
+            ),
+          ),
+        );
+        await t.tap(
+          find.byIcon(
+            background ? Icons.format_color_fill : Icons.format_color_text,
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text('Default color'));
+        await t.pumpAndSettle();
+        TextDelta delta() => c.document.blocks.single.delta!;
+        final middle = delta().ops[1] as TextOp;
+        expect(middle.text, 'ell');
+        expect(middle.attributes.bold, isTrue);
+        expect(middle.attributes.color, background ? '#dc2626' : null);
+        expect(
+          middle.attributes.backgroundColor,
+          background ? null : '#64748b',
+        );
+        expect((delta().ops.first as TextOp).attributes.color, '#dc2626');
+        c.undo();
+        expect(delta().ops.length, 1);
+        c.redo();
+        expect(delta().ops.length, 3);
+      },
+    );
+  }
   group('FormattingToolbar — renders when ExpandedSelection is active', () {
     testWidgets('toolbar is present with expanded selection', (tester) async {
       final ctrl = _ctrl([_para('a', 'hello world')]);

@@ -497,6 +497,8 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
             !file ||
             contentNeed + (showChip ? languageChipWidth : 0) + 36 > width;
         final showChrome = _hovering || _focusNode.hasFocus || _copiedFlash;
+        final showHeader =
+            showChrome || (file && showChip && _language.isNotEmpty);
         return MouseRegion(
           onEnter: (_) => setState(() => _hovering = true),
           onExit: (_) => setState(() => _hovering = false),
@@ -637,25 +639,43 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                           ),
                         ],
                       ),
+                      if (file &&
+                          _code.isEmpty &&
+                          !_focusNode.hasFocus &&
+                          !readOnly)
+                        IgnorePointer(
+                          child: Text(
+                            'Type code',
+                            style: textStyle.copyWith(
+                              color: markdownTheme.codeBlockMutedForeground,
+                            ),
+                          ),
+                        ),
                       Positioned(
                         top: 0,
                         right: 0,
                         child: AnimatedOpacity(
-                          opacity: showChrome ? 1 : 0,
+                          opacity: showHeader ? 1 : 0,
                           duration: const Duration(milliseconds: 120),
                           child: IgnorePointer(
-                            ignoring: !showChrome,
+                            ignoring: !showHeader,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _CodeFenceChromeButton(
-                                  tooltip: _copiedFlash ? 'Copied' : 'Copy',
-                                  icon: _copiedFlash
-                                      ? Icons.check
-                                      : Icons.copy_outlined,
-                                  onTap: _copyCode,
-                                  editorTheme: editorTheme,
-                                  markdownTheme: markdownTheme,
+                                Visibility(
+                                  visible: showChrome,
+                                  maintainState: true,
+                                  maintainAnimation: true,
+                                  maintainSize: true,
+                                  child: _CodeFenceChromeButton(
+                                    tooltip: _copiedFlash ? 'Copied' : 'Copy',
+                                    icon: _copiedFlash
+                                        ? Icons.check
+                                        : Icons.copy_outlined,
+                                    onTap: _copyCode,
+                                    editorTheme: editorTheme,
+                                    markdownTheme: markdownTheme,
+                                  ),
                                 ),
                                 if (showChip) ...[
                                   SizedBox(

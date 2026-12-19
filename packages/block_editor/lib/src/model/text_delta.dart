@@ -125,12 +125,16 @@ final class TextDelta {
               highlight: attributes.highlight != null
                   ? (allHighlight ? null : true)
                   : a.highlight,
-              link: attributes.link ?? a.link,
+              link: attributes.link == '' ? null : attributes.link ?? a.link,
               wikiLink: attributes.wikiLink ?? a.wikiLink,
               embed: attributes.embed ?? a.embed,
               footnote: attributes.footnote ?? a.footnote,
-              color: attributes.color ?? a.color,
-              backgroundColor: attributes.backgroundColor ?? a.backgroundColor,
+              color: attributes.color == ''
+                  ? null
+                  : attributes.color ?? a.color,
+              backgroundColor: attributes.backgroundColor == ''
+                  ? null
+                  : attributes.backgroundColor ?? a.backgroundColor,
             ),
           ),
         );

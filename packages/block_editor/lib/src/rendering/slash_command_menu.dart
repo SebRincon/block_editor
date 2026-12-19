@@ -63,7 +63,8 @@ const _syntax = {
   BlockTypes.math: r'$$',
 };
 
-const _icons = {
+/// Shared by insert and conversion menus.
+const blockCommandIcons = {
   ...referenceIcons,
   BlockTypes.paragraph: LucideIcons.type,
   BlockTypes.todo: LucideIcons.listTodo,
@@ -997,7 +998,7 @@ class _EntryRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = BlockEditorThemeData.fromContext(context);
     final foreground = theme.popoverForeground;
-    final icon = _icons[entry.blockType];
+    final icon = blockCommandIcons[entry.blockType];
     final title = theme.smallStyle.copyWith(
       color: foreground,
       fontSize: 14,

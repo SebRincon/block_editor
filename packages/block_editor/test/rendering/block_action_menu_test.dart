@@ -54,6 +54,53 @@ void mockClipboard(WidgetTester tester) {
 }
 
 void main() {
+  for (final height in [320.0, 383.0, 384.0]) {
+    testWidgets('Markdown menu stays usable in a 280 x $height pane', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(280, height);
+      addTearDown(t.view.reset);
+      final ctrl = _ctrl([_para('a', 'Weather in May')]);
+      addTearDown(ctrl.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BlockActionMenu(
+              controller: ctrl,
+              markdownOnly: true,
+              blockId: 'a',
+              globalPosition: Offset(230, height - 10),
+              onDismiss: () {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Align'), findsNothing);
+      expect(find.text('Copy link to block'), findsNothing);
+      await t.tap(find.text('Turn into'));
+      await t.pumpAndSettle();
+      expect(find.text('Back').hitTestable(), findsOneWidget);
+      await t.tap(find.text('Heading 1'));
+      await t.pumpAndSettle();
+      expect(ctrl.document.blocks.single.type, BlockTypes.heading1);
+      expect(t.takeException(), isNull);
+    });
+  }
+  test('Heading links resolve after reopen and reject duplicate slugs', () {
+    for (final name in ['Winter garden', '東京', 'План']) {
+      final slug = TocBlockWidget.slugify(name);
+      final document = BlockMarkdownCodec.decode('Above\n\n# $name\n');
+      expect(
+        TocBlockWidget.uniqueHeading(document, slug)?.delta?.plainText,
+        name,
+      );
+      final duplicate = BlockMarkdownCodec.decode('# $name\n\n## $name\n');
+      expect(TocBlockWidget.uniqueHeading(duplicate, slug), isNull);
+    }
+  });
+
   group('BlockActionMenu — renders', () {
     testWidgets('shows all block action labels', (tester) async {
       final ctrl = _ctrl([_para('a', 'hello'), _para('b', 'world')]);

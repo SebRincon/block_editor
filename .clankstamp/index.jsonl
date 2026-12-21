@@ -7,3 +7,4 @@
 {"created_at":"2026-12-18T21:23:29.15536Z","hunks":36,"run_id":"run_20261218_212329_VT-114-references","status":"ready","title":"VT-114 Reference forms and first-cell focus","updated_at":"2026-12-18T21:23:29.15536Z"}
 {"created_at":"2026-12-18T22:11:22.580432Z","hunks":17,"run_id":"run_20261218_221122_VT-114-popups","status":"ready","title":"VT-114 Compact destination popups","updated_at":"2026-12-18T22:11:22.580432Z"}
 {"created_at":"2026-12-19T00:06:32.427027Z","hunks":90,"run_id":"run_20261219_000632_VT-114-editor","status":"ready","title":"VT-114 Markdown formatting, block controls and document layout","updated_at":"2026-12-19T00:06:32.427027Z"}
+{"created_at":"2026-12-21T21:08:41.141419Z","hunks":28,"run_id":"run_20261221_210841_VT-114-comments","status":"ready","title":"Compact file comments and inline code","updated_at":"2026-12-21T21:08:41.141419Z"}

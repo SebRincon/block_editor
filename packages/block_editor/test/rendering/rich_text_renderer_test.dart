@@ -1,5 +1,6 @@
 import 'package:block_editor/block_editor.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -53,6 +54,63 @@ void main() {
   });
 
   group('RichTextRenderer — inline attributes', () {
+    testWidgets('inline code follows wrapped glyphs after variables and tags', (
+      t,
+    ) async {
+      const prefix = '{{name}}#tag ';
+      const code = 'feature/markdown/with-a-long-name';
+      const fill = Color(0x1a808080);
+      final delta = TextDelta(const [
+        VariableOp('name'),
+        TagOp('tag'),
+        TextOp(' '),
+        TextOp(code, attributes: InlineAttributes(inlineCode: true)),
+      ]);
+      await t.pumpWidget(
+        wrap(
+          Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 140,
+              child: Builder(
+                builder: (context) => MarkdownDocumentTheme(
+                  data: MarkdownDocumentThemeData.file(
+                    context,
+                    density: MarkdownDocumentDensity.compact,
+                  ),
+                  child: RichTextRenderer(
+                    delta: delta,
+                    blockId: 'b1',
+                    inlineCodeColor: fill,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final paragraph = t.renderObject<RenderParagraph>(find.byType(RichText));
+      expect(paragraph.text.toPlainText(), prefix + code);
+      final fragments = paragraph.getBoxesForSelection(
+        const TextSelection(
+          baseOffset: prefix.length,
+          extentOffset: prefix.length + code.length,
+        ),
+      );
+      expect(fragments.length, greaterThan(1));
+      final pattern = paints;
+      for (final box in fragments) {
+        pattern.rrect(
+          color: fill,
+          rrect: RRect.fromRectAndRadius(
+            box.toRect().inflate(1),
+            const Radius.circular(3),
+          ),
+        );
+      }
+      expect(find.byType(RichTextRenderer), pattern);
+    });
+
     testWidgets('bold op produces bold TextSpan', (tester) async {
       final delta = TextDelta.fromPlainText(
         'bold text',

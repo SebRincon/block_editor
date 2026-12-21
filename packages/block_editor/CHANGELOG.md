@@ -7,6 +7,10 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## Unreleased — 2026-12-21
+
+- Show standalone HTML comments as compact editable rows in Markdown files. Keep literal delimiters visible during editing and soften inline code backgrounds across line wraps.
+
 ## Unreleased — 2026-12-18
 
 - Show only formatting that a Markdown file can save. Open inline links beside the selection. Use a More menu and compact block grips in narrow panes. Clear a color back to the inherited style in rich text.

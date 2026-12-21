@@ -3493,10 +3493,14 @@ class RawMarkdownWidget extends StatefulWidget {
     required this.blockId,
     required this.delta,
     required this.onEvent,
+    this.isHtmlComment = false,
   });
 
   /// The id of the block this widget represents.
   final String blockId;
+
+  /// The codec identified a standalone HTML comment in this source block.
+  final bool isHtmlComment;
 
   /// The raw Markdown source to preserve.
   final TextDelta delta;
@@ -3518,6 +3522,30 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
+  bool _editingComment = false;
+
+  // The codec also preserves incomplete comments and lines with trailing
+  // content. Only fold a single complete pair of delimiters. Recheck after
+  // edits because the original rawKind stays with the block until reopening.
+  String? get _commentBody {
+    final text = _source.trim();
+    if (!text.startsWith('<!--') ||
+        text.length < 7 ||
+        text.indexOf('-->', 4) != text.length - 3 ||
+        text.indexOf('<!--', 4) != -1) {
+      return null;
+    }
+    return text.substring(4, text.length - 3).trim();
+  }
+
+  void _openComment() {
+    setState(() => _editingComment = true);
+    final close = _source.lastIndexOf('-->');
+    _controller.selection = TextSelection.collapsed(
+      offset: _source.substring(0, close).trimRight().length,
+    );
+    _focusNode.requestFocus();
+  }
 
   String get _source => _controller.text;
 
@@ -3536,13 +3564,21 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
       language: 'markdown',
     );
     _focusNode = FocusNode(
-      onKeyEvent: (_, event) =>
-          _documentEditing.historyKey(event) ??
-          handleEmbeddedTextEditingShortcut(
-            _controller,
-            event,
-            onTextChanged: _handleChanged,
-          ),
+      onKeyEvent: (node, event) {
+        if (_editingComment &&
+            event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.escape &&
+            _controller.value.composing.isCollapsed) {
+          node.unfocus();
+          return KeyEventResult.handled;
+        }
+        return _documentEditing.historyKey(event) ??
+            handleEmbeddedTextEditingShortcut(
+              _controller,
+              event,
+              onTextChanged: _handleChanged,
+            );
+      },
     );
     _focusNode.addListener(_handleFocusChanged);
   }
@@ -3578,6 +3614,9 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     final focused = _focusNode.hasFocus;
     if (_reportedFocus == focused) return;
     _reportedFocus = focused;
+    if (!focused && widget.isHtmlComment) {
+      setState(() => _editingComment = false);
+    }
     _embeddedInputFocusChanged?.call(focused);
   }
 
@@ -3588,6 +3627,105 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     );
   }
 
+  Widget _sourceField(TextStyle style, {bool compact = false}) {
+    final editorTheme = BlockEditorThemeData.fromContext(context);
+    return TextSelectionTheme(
+      data: _embeddedTextSelectionTheme(context, editorTheme),
+      child: TextField(
+        controller: _controller,
+        focusNode: _focusNode,
+        minLines: compact ? 1 : _lineCount,
+        maxLines: null,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        style: compact
+            ? style.copyWith(
+                fontFeatures: const [
+                  FontFeature.disable('calt'),
+                  FontFeature.disable('liga'),
+                  FontFeature.disable('dlig'),
+                ],
+              )
+            : style,
+        cursorColor: _effectiveCursorColor(context, editorTheme),
+        decoration: _embeddedTextFieldDecoration(
+          contentPadding: compact
+              ? const EdgeInsets.symmetric(horizontal: 6)
+              : EdgeInsets.zero,
+        ),
+        onChanged: _handleChanged,
+      ),
+    );
+  }
+
+  static const _commentPadding = 5.0;
+  static const _commentLineHeight = 20.0;
+
+  Widget _commentRow(String body, {required bool readOnly}) {
+    final editorTheme = BlockEditorThemeData.fromContext(context);
+    final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+    final style = markdownTheme.quoteStyle.copyWith(
+      fontSize: 14,
+      height: _commentLineHeight / 14,
+    );
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 6,
+        vertical: _commentPadding,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 7),
+            child: SizedBox(
+              height:
+                  MediaQuery.textScalerOf(context).scale(14) *
+                  _commentLineHeight /
+                  14,
+              child: Icon(
+                Icons.chat_bubble_outline_rounded,
+                size: 14,
+                color: style.color,
+              ),
+            ),
+          ),
+          Flexible(
+            child: Text(body.isEmpty ? 'Empty comment' : body, style: style),
+          ),
+        ],
+      ),
+    );
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Semantics(
+        button: !readOnly,
+        label: readOnly ? 'HTML comment' : 'Edit HTML comment',
+        child: readOnly
+            ? row
+            : Material(
+                type: MaterialType.transparency,
+                child: CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.enter):
+                        _openComment,
+                    const SingleActivator(LogicalKeyboardKey.space):
+                        _openComment,
+                  },
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+                    onTap: _openComment,
+                    hoverColor: editorTheme.foreground.withValues(alpha: 0.05),
+                    focusColor: markdownTheme.linkColor.withValues(alpha: 0.14),
+                    child: row,
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scope = BlockEditorScope.maybeOf(context);
@@ -3595,6 +3733,30 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final textStyle = _sourceEditorTextStyle(context, markdownTheme);
+
+    if (widget.isHtmlComment && markdownTheme.fileLayout) {
+      if (_editingComment && !readOnly) {
+        return Material(
+          color: markdownTheme.codeBlockBackground,
+          borderRadius: BorderRadius.circular(editorTheme.radiusSm),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: _commentLineHeight + 2 * _commentPadding,
+            ),
+            child: Center(
+              heightFactor: 1,
+              child: _sourceField(textStyle, compact: true),
+            ),
+          ),
+        );
+      }
+      // Finishing an incomplete comment in the full source field must
+      // not replace the field under the caret. Fold it on blur instead.
+      final body = _commentBody;
+      if (body != null && !_focusNode.hasFocus) {
+        return _commentRow(body, readOnly: readOnly);
+      }
+    }
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -3616,24 +3778,7 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
                   ? SelectableText(_source, style: textStyle)
                   : Material(
                       color: Colors.transparent,
-                      child: TextSelectionTheme(
-                        data: _embeddedTextSelectionTheme(context, editorTheme),
-                        child: TextField(
-                          controller: _controller,
-                          focusNode: _focusNode,
-                          minLines: _lineCount,
-                          maxLines: null,
-                          keyboardType: TextInputType.multiline,
-                          textInputAction: TextInputAction.newline,
-                          style: textStyle,
-                          cursorColor: _effectiveCursorColor(
-                            context,
-                            editorTheme,
-                          ),
-                          decoration: _embeddedTextFieldDecoration(),
-                          onChanged: _handleChanged,
-                        ),
-                      ),
+                      child: _sourceField(textStyle),
                     ),
             ),
             Positioned(

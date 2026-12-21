@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-21 · File comments and inline code
+
+### Scope
+
+Use the existing raw Markdown controller and document history when opening a comment. Restrict the compact label and rounded inline code to the file layout. Leave other raw blocks and embedded rich text unchanged.
+
+### Measured result
+
+A SPECKIT marker in a 744 px file view uses 30 logical pixels at rest and during editing, down from 113. A long label wraps at 280 px and 150% text size. Unfinished or mixed source stays visible. Completing a delimiter in the full source field keeps keyboard focus until blur.
+
+### Verification
+
+All 963 package tests passed and package analysis was clean. Coverage includes opening comments by pointer and keyboard, editing, undo, redo, read-only wrapping and the raw fallback. The paint test checks each fragment of a wrapped inline code run following a variable and a tag against the paragraph’s own selection boxes. The desktop suite passed 265 visual and interaction tests in both themes.
+
 ## 2026-12-18 · Markdown editor controls and block presentation
 
 ### Scope

@@ -7,6 +7,12 @@ This document captures the current state of the `block_editor` work intended for
 - The user can toggle between block editing and raw Markdown editing in the host editor.
 - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
 
+## 2026-12-21 · VT-114 file comments and inline code
+
+The file layout shows a single complete HTML comment as a muted row. Select it with the pointer or focus it and press Enter or Space to edit the literal source. Escape or moving focus away keeps the edit. The preview trims the label for display only. Incomplete comments, multiple comments in a block and additional source after the closing delimiter stay visible in the full raw editor. Read-only files show the label without an edit action.
+
+Inline code stays in the paragraph text. The renderer paints a soft rounded background under each wrapped fragment using the paragraph’s own selection boxes. It accounts for expanded variables and tags without adding characters to the document.
+
 ## 2026-12-18 · VT-114 slash commands
 
 The destination popup shares the list’s preferred width of 312 logical pixels and shrinks with the pane. Choose **+ Alt text**, **+ Link text** or **+ Display name** to reveal and focus the optional field. Editing a card shows both fields immediately. The folder button sits inside the address field when the host provides a picker.

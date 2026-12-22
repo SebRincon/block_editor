@@ -1,5 +1,9 @@
 # VT-114 Markdown file typography
 
+- [x] VT-385 · Preserve table values, list markers, inline styles and fence boundaries after an edit. Test keyboard access to compact source, cell visibility and focus transfers across editors.
+
+- [x] Show standalone HTML comments in compact rows, preserve source editing and verify inline code backgrounds after wrapping.
+
 - [x] Match the file toolbar and action menu to Markdown persistence. Verify selection popups, both color resets, heading identity and narrow or short panes.
 - [x] Check code, diagram, math, table, outline, disclosure, callout and reference presentation against the native app.
 

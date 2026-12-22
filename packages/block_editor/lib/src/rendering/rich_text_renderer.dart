@@ -2,6 +2,7 @@ library;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph, RenderProxyBox;
 import 'package:block_editor/block_editor.dart';
 import 'editor_span_builder.dart';
 import 'composition_scope.dart';
@@ -27,11 +28,13 @@ class _CachedSpans {
     required this.baseStyle,
     required this.markdownTheme,
     required this.spans,
+    required this.codeRanges,
   });
 
   final TextStyle baseStyle;
   final MarkdownDocumentThemeData markdownTheme;
   final List<TextSpan> spans;
+  final List<TextSelection> codeRanges;
 }
 
 /// Converts a [TextDelta] into an inline-styled `Text.rich` widget.
@@ -153,14 +156,14 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     );
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
-    final spans = _buildSpans(
+    final runs = _buildSpans(
       variables,
       editorTheme,
       markdownTheme,
       effectiveBase,
     );
-    final textSpan = TextSpan(style: effectiveBase, children: spans);
-    final textWidget = Text.rich(
+    final textSpan = TextSpan(style: effectiveBase, children: runs.spans);
+    Widget textWidget = Text.rich(
       textSpan,
       textAlign: widget.textAlign,
       textDirection: textDirection,
@@ -168,6 +171,14 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       semanticsLabel: widget.delta.plainText,
       textHeightBehavior: blockEditorTextHeightBehavior,
     );
+
+    if (runs.codeRanges.isNotEmpty) {
+      textWidget = _InlineCodeBackground(
+        ranges: runs.codeRanges,
+        color: widget.inlineCodeColor ?? markdownTheme.inlineCodeBackground,
+        child: textWidget,
+      );
+    }
 
     final sel = widget.selection;
     final isCursorBlock =
@@ -235,14 +246,16 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       widget.composingRange ??
       CompositionScope.rangeOf(context, widget.blockId);
 
-  List<TextSpan> _buildSpans(
+  _CachedSpans _buildSpans(
     Map<String, String> variables,
     BlockEditorThemeData editorTheme,
     MarkdownDocumentThemeData markdownTheme,
     TextStyle baseStyle,
   ) {
     final spans = <TextSpan>[];
+    List<TextSelection>? codeRanges;
     var offset = 0;
+    var extraVisualUnits = 0;
 
     final selRange = _resolvedSelectionRange();
 
@@ -258,7 +271,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       if (cached != null &&
           cached.baseStyle == baseStyle &&
           identical(cached.markdownTheme, markdownTheme)) {
-        return cached.spans;
+        return cached;
       }
     }
     final scopeSelection = BlockEditorScope.maybeOf(context)?.selectionColor;
@@ -269,6 +282,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
     for (final op in widget.delta.ops) {
       if (op is VariableOp) {
         final resolved = variables[op.variableName] ?? '{{${op.variableName}}}';
+        extraVisualUnits += resolved.length - 1;
         final opStart = offset;
         final opEnd = offset + 1;
         final highlight =
@@ -288,6 +302,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
         continue;
       }
       if (op is TagOp) {
+        extraVisualUnits += op.tag.length; // "#tag" replaces one model unit.
         final opStart = offset;
         final opEnd = offset + 1;
         final highlight =
@@ -313,6 +328,21 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       final length = op.text.length;
       final opStart = offset;
       final opEnd = offset + length;
+      if (markdownTheme.fileLayout && op.attributes.inlineCode == true) {
+        // Selection and IME split spans inside a run. Keep one background
+        // across those splits and use expanded variable/tag offsets.
+        final ranges = codeRanges ??= [];
+        var start = opStart + extraVisualUnits;
+        if (ranges.isNotEmpty && ranges.last.end == start) {
+          start = ranges.removeLast().start;
+        }
+        ranges.add(
+          TextSelection(
+            baseOffset: start,
+            extentOffset: opEnd + extraVisualUnits,
+          ),
+        );
+      }
       if (_preedit != null && _overlaps(opStart, opEnd, _preedit!)) {
         spans.addAll(
           _buildSpansWithComposing(
@@ -346,14 +376,14 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       }
       offset = opEnd;
     }
-    if (cacheable) {
-      _spanCacheByDelta[widget.delta] = _CachedSpans(
-        baseStyle: baseStyle,
-        markdownTheme: markdownTheme,
-        spans: spans,
-      );
-    }
-    return spans;
+    final runs = _CachedSpans(
+      baseStyle: baseStyle,
+      markdownTheme: markdownTheme,
+      spans: spans,
+      codeRanges: codeRanges ?? const [],
+    );
+    if (cacheable) _spanCacheByDelta[widget.delta] = runs;
+    return runs;
   }
 
   (int, int)? _resolvedSelectionRange() {
@@ -678,6 +708,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
   ) {
     final isCode = attrs.inlineCode ?? false;
     if (isCode) {
+      if (markdownTheme.fileLayout) return null;
       return widget.inlineCodeColor ?? markdownTheme.inlineCodeBackground;
     }
     if (attrs.highlight == true) return markdownTheme.highlightBackground;
@@ -690,6 +721,70 @@ class _RichTextRendererState extends State<RichTextRenderer> {
       return Color(int.parse(attrs.backgroundColor!.replaceFirst('#', '0xFF')));
     }
     return null;
+  }
+}
+
+// Use the laid-out paragraph for each wrapped fragment. Keeping the source
+// as plain spans preserves selection offsets, wrapping, copy and caret metrics.
+class _InlineCodeBackground extends SingleChildRenderObjectWidget {
+  const _InlineCodeBackground({
+    required this.ranges,
+    required this.color,
+    required super.child,
+  });
+
+  final List<TextSelection> ranges;
+  final Color color;
+
+  @override
+  _RenderInlineCodeBackground createRenderObject(BuildContext context) =>
+      _RenderInlineCodeBackground(ranges, color);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderInlineCodeBackground renderObject,
+  ) {
+    renderObject.update(ranges, color);
+  }
+}
+
+class _RenderInlineCodeBackground extends RenderProxyBox {
+  _RenderInlineCodeBackground(this._ranges, this._color);
+  List<TextSelection> _ranges;
+  Color _color;
+
+  void update(List<TextSelection> ranges, Color color) {
+    if (identical(ranges, _ranges) && color == _color) return;
+    _ranges = ranges;
+    _color = color;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    // Text.rich can wrap its paragraph in semantics proxies.
+    RenderBox? paragraph = child;
+    while (paragraph is RenderProxyBox) {
+      paragraph = paragraph.child;
+    }
+    if (paragraph is RenderParagraph) {
+      final paint = Paint()..color = _color;
+      for (final range in _ranges) {
+        for (final box in paragraph.getBoxesForSelection(range)) {
+          final rect = box.toRect();
+          if (rect.isEmpty) continue;
+          context.canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              rect.shift(offset).inflate(1),
+              const Radius.circular(3),
+            ),
+            paint,
+          );
+        }
+      }
+    }
+    super.paint(context, offset);
   }
 }
 

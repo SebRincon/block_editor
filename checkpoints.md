@@ -1,5 +1,33 @@
 # VT-114 checkpoints
 
+## 2026-12-21 · VT-385 · Markdown save and focus
+
+### Scope
+
+Keep split-pane typing in the active editor, keep tabbed cells visible and expose folded comments and simple link definitions to the keyboard. Preserve table contents and Markdown formatting after reopening.
+
+### Measured
+
+The first 22 codec cases reproduced 18 failures. Two unfinished markup delimiters in neighboring cells also merged values into one column. The writer now disambiguates those rows, keeps extra columns and distinguishes line breaks from a literal break tag.
+
+### Verification
+
+All 991 package tests passed and package analysis reported no issues. The host tested both directions between panes, forward and reverse Tab in a 240 px editor and balanced destinations in the source map. The 95-file replay kept unchanged files byte-identical and retained text, attributes and block types in 9,097 individual edits. Full reference-style links in prose remain literal.
+
+## 2026-12-21 · File comments and inline code
+
+### Scope
+
+Use the existing raw Markdown controller and document history when opening a comment. Restrict the compact label and rounded inline code to the file layout. Leave other raw blocks and embedded rich text unchanged.
+
+### Measured result
+
+A SPECKIT marker in a 744 px file view uses 30 logical pixels at rest and during editing, down from 113. A long label wraps at 280 px and 150% text size. Unfinished or mixed source stays visible. Completing a delimiter in the full source field keeps keyboard focus until blur.
+
+### Verification
+
+All 963 package tests passed and package analysis was clean. Coverage includes opening comments by pointer and keyboard, editing, undo, redo, read-only wrapping and the raw fallback. The paint test checks each fragment of a wrapped inline code run following a variable and a tag against the paragraph’s own selection boxes. The desktop suite passed 265 visual and interaction tests in both themes.
+
 ## 2026-12-18 · Markdown editor controls and block presentation
 
 ### Scope

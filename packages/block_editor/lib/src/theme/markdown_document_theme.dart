@@ -436,7 +436,7 @@ final class MarkdownDocumentThemeData {
       height: 1.5,
       letterSpacing: 0,
       color: body.color,
-      backgroundColor: tone(0.075),
+      backgroundColor: tone(0.055),
     );
     // A theme's primary button fill can be too dark for inline text.
     // Preserve its hue and move toward the document foreground only as needed.

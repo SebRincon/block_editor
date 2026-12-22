@@ -1,0 +1,820 @@
+diff --git a/checkpoints.md b/checkpoints.md
+index 5c85689..3687bf8 100644
+--- a/checkpoints.md
++++ b/checkpoints.md
+@@ -1,5 +1,19 @@
+ # VT-114 checkpoints
+ 
++## 2026-12-21 · File comments and inline code
++
++### Scope
++
++Use the existing raw Markdown controller and document history when opening a comment. Restrict the compact label and rounded inline code to the file layout. Leave other raw blocks and embedded rich text unchanged.
++
++### Measured result
++
++A SPECKIT marker in a 744 px file view uses 30 logical pixels at rest and during editing, down from 113. A long label wraps at 280 px and 150% text size. Unfinished or mixed source stays visible. Completing a delimiter in the full source field keeps keyboard focus until blur.
++
++### Verification
++
++All 963 package tests passed and package analysis was clean. Coverage includes opening comments by pointer and keyboard, editing, undo, redo, read-only wrapping and the raw fallback. The paint test checks each fragment of a wrapped inline code run following a variable and a tag against the paragraph’s own selection boxes. The desktop suite passed 265 visual and interaction tests in both themes.
++
+ ## 2026-12-18 · Markdown editor controls and block presentation
+ 
+ ### Scope
+diff --git a/docs/markdown-wysiwyg-integration.md b/docs/markdown-wysiwyg-integration.md
+index 85e766c..cbb6665 100644
+--- a/docs/markdown-wysiwyg-integration.md
++++ b/docs/markdown-wysiwyg-integration.md
+@@ -7,6 +7,12 @@ This document captures the current state of the `block_editor` work intended for
+ - The user can toggle between block editing and raw Markdown editing in the host editor.
+ - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
+ 
++## 2026-12-21 · VT-114 file comments and inline code
++
++The file layout shows a single complete HTML comment as a muted row. Select it with the pointer or focus it and press Enter or Space to edit the literal source. Escape or moving focus away keeps the edit. The preview trims the label for display only. Incomplete comments, multiple comments in a block and additional source after the closing delimiter stay visible in the full raw editor. Read-only files show the label without an edit action.
++
++Inline code stays in the paragraph text. The renderer paints a soft rounded background under each wrapped fragment using the paragraph’s own selection boxes. It accounts for expanded variables and tags without adding characters to the document.
++
+ ## 2026-12-18 · VT-114 slash commands
+ 
+ The destination popup shares the list’s preferred width of 312 logical pixels and shrinks with the pane. Choose **+ Alt text**, **+ Link text** or **+ Display name** to reveal and focus the optional field. Editing a card shows both fields immediately. The folder button sits inside the address field when the host provides a picker.
+diff --git a/packages/block_editor/CHANGELOG.md b/packages/block_editor/CHANGELOG.md
+index 3317eb1..f97537e 100644
+--- a/packages/block_editor/CHANGELOG.md
++++ b/packages/block_editor/CHANGELOG.md
+@@ -7,6 +7,10 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
+ 
+ ---
+ 
++## Unreleased — 2026-12-21
++
++- Show standalone HTML comments as compact editable rows in Markdown files. Keep literal delimiters visible during editing and soften inline code backgrounds across line wraps.
++
+ ## Unreleased — 2026-12-18
+ 
+ - Show only formatting that a Markdown file can save. Open inline links beside the selection. Use a More menu and compact block grips in narrow panes. Clear a color back to the inherited style in rich text.
+diff --git a/packages/block_editor/lib/src/plugins/built_in/built_in_block_plugins.dart b/packages/block_editor/lib/src/plugins/built_in/built_in_block_plugins.dart
+index 2d85b6c..9fbaa68 100644
+--- a/packages/block_editor/lib/src/plugins/built_in/built_in_block_plugins.dart
++++ b/packages/block_editor/lib/src/plugins/built_in/built_in_block_plugins.dart
+@@ -684,6 +684,7 @@ final class RawMarkdownBlock extends BlockPlugin {
+     EditorSelection selection,
+     void Function(BlockEvent) onEvent,
+   ) => RawMarkdownWidget(
++    isHtmlComment: node.attributes['rawKind'] == 'htmlComment',
+     blockId: node.id,
+     delta: node.delta ?? TextDelta.empty(),
+     onEvent: onEvent,
+diff --git a/packages/block_editor/lib/src/rendering/block_widgets.dart b/packages/block_editor/lib/src/rendering/block_widgets.dart
+index 4edbe45..17e6282 100644
+--- a/packages/block_editor/lib/src/rendering/block_widgets.dart
++++ b/packages/block_editor/lib/src/rendering/block_widgets.dart
+@@ -3493,11 +3493,15 @@ class RawMarkdownWidget extends StatefulWidget {
+     required this.blockId,
+     required this.delta,
+     required this.onEvent,
++    this.isHtmlComment = false,
+   });
+ 
+   /// The id of the block this widget represents.
+   final String blockId;
+ 
++  /// The codec identified a standalone HTML comment in this source block.
++  final bool isHtmlComment;
++
+   /// The raw Markdown source to preserve.
+   final TextDelta delta;
+ 
+@@ -3518,6 +3522,30 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
+   );
+   ValueChanged<bool>? _embeddedInputFocusChanged;
+   bool _reportedFocus = false;
++  bool _editingComment = false;
++
++  // The codec also preserves incomplete comments and lines with trailing
++  // content. Only fold a single complete pair of delimiters. Recheck after
++  // edits because the original rawKind stays with the block until reopening.
++  String? get _commentBody {
++    final text = _source.trim();
++    if (!text.startsWith('<!--') ||
++        text.length < 7 ||
++        text.indexOf('-->', 4) != text.length - 3 ||
++        text.indexOf('<!--', 4) != -1) {
++      return null;
++    }
++    return text.substring(4, text.length - 3).trim();
++  }
++
++  void _openComment() {
++    setState(() => _editingComment = true);
++    final close = _source.lastIndexOf('-->');
++    _controller.selection = TextSelection.collapsed(
++      offset: _source.substring(0, close).trimRight().length,
++    );
++    _focusNode.requestFocus();
++  }
+ 
+   String get _source => _controller.text;
+ 
+@@ -3536,13 +3564,21 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
+       language: 'markdown',
+     );
+     _focusNode = FocusNode(
+-      onKeyEvent: (_, event) =>
+-          _documentEditing.historyKey(event) ??
+-          handleEmbeddedTextEditingShortcut(
+-            _controller,
+-            event,
+-            onTextChanged: _handleChanged,
+-          ),
++      onKeyEvent: (node, event) {
++        if (_editingComment &&
++            event is KeyDownEvent &&
++            event.logicalKey == LogicalKeyboardKey.escape &&
++            _controller.value.composing.isCollapsed) {
++          node.unfocus();
++          return KeyEventResult.handled;
++        }
++        return _documentEditing.historyKey(event) ??
++            handleEmbeddedTextEditingShortcut(
++              _controller,
++              event,
++              onTextChanged: _handleChanged,
++            );
++      },
+     );
+     _focusNode.addListener(_handleFocusChanged);
+   }
+@@ -3578,6 +3614,9 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
+     final focused = _focusNode.hasFocus;
+     if (_reportedFocus == focused) return;
+     _reportedFocus = focused;
++    if (!focused && widget.isHtmlComment) {
++      setState(() => _editingComment = false);
++    }
+     _embeddedInputFocusChanged?.call(focused);
+   }
+ 
+@@ -3588,6 +3627,105 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
+     );
+   }
+ 
++  Widget _sourceField(TextStyle style, {bool compact = false}) {
++    final editorTheme = BlockEditorThemeData.fromContext(context);
++    return TextSelectionTheme(
++      data: _embeddedTextSelectionTheme(context, editorTheme),
++      child: TextField(
++        controller: _controller,
++        focusNode: _focusNode,
++        minLines: compact ? 1 : _lineCount,
++        maxLines: null,
++        keyboardType: TextInputType.multiline,
++        textInputAction: TextInputAction.newline,
++        style: compact
++            ? style.copyWith(
++                fontFeatures: const [
++                  FontFeature.disable('calt'),
++                  FontFeature.disable('liga'),
++                  FontFeature.disable('dlig'),
++                ],
++              )
++            : style,
++        cursorColor: _effectiveCursorColor(context, editorTheme),
++        decoration: _embeddedTextFieldDecoration(
++          contentPadding: compact
++              ? const EdgeInsets.symmetric(horizontal: 6)
++              : EdgeInsets.zero,
++        ),
++        onChanged: _handleChanged,
++      ),
++    );
++  }
++
++  static const _commentPadding = 5.0;
++  static const _commentLineHeight = 20.0;
++
++  Widget _commentRow(String body, {required bool readOnly}) {
++    final editorTheme = BlockEditorThemeData.fromContext(context);
++    final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
++    final style = markdownTheme.quoteStyle.copyWith(
++      fontSize: 14,
++      height: _commentLineHeight / 14,
++    );
++    final row = Padding(
++      padding: const EdgeInsets.symmetric(
++        horizontal: 6,
++        vertical: _commentPadding,
++      ),
++      child: Row(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Padding(
++            padding: const EdgeInsetsDirectional.only(end: 7),
++            child: SizedBox(
++              height:
++                  MediaQuery.textScalerOf(context).scale(14) *
++                  _commentLineHeight /
++                  14,
++              child: Icon(
++                Icons.chat_bubble_outline_rounded,
++                size: 14,
++                color: style.color,
++              ),
++            ),
++          ),
++          Flexible(
++            child: Text(body.isEmpty ? 'Empty comment' : body, style: style),
++          ),
++        ],
++      ),
++    );
++    return Align(
++      alignment: AlignmentDirectional.centerStart,
++      child: Semantics(
++        button: !readOnly,
++        label: readOnly ? 'HTML comment' : 'Edit HTML comment',
++        child: readOnly
++            ? row
++            : Material(
++                type: MaterialType.transparency,
++                child: CallbackShortcuts(
++                  bindings: {
++                    const SingleActivator(LogicalKeyboardKey.enter):
++                        _openComment,
++                    const SingleActivator(LogicalKeyboardKey.space):
++                        _openComment,
++                  },
++                  child: InkWell(
++                    borderRadius: BorderRadius.circular(editorTheme.radiusSm),
++                    onTap: _openComment,
++                    hoverColor: editorTheme.foreground.withValues(alpha: 0.05),
++                    focusColor: markdownTheme.linkColor.withValues(alpha: 0.14),
++                    child: row,
++                  ),
++                ),
++              ),
++      ),
++    );
++  }
++
+   @override
+   Widget build(BuildContext context) {
+     final scope = BlockEditorScope.maybeOf(context);
+@@ -3596,6 +3734,30 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
+     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
+     final textStyle = _sourceEditorTextStyle(context, markdownTheme);
+ 
++    if (widget.isHtmlComment && markdownTheme.fileLayout) {
++      if (_editingComment && !readOnly) {
++        return Material(
++          color: markdownTheme.codeBlockBackground,
++          borderRadius: BorderRadius.circular(editorTheme.radiusSm),
++          child: ConstrainedBox(
++            constraints: const BoxConstraints(
++              minHeight: _commentLineHeight + 2 * _commentPadding,
++            ),
++            child: Center(
++              heightFactor: 1,
++              child: _sourceField(textStyle, compact: true),
++            ),
++          ),
++        );
++      }
++      // Finishing an incomplete comment in the full source field must
++      // not replace the field under the caret. Fold it on blur instead.
++      final body = _commentBody;
++      if (body != null && !_focusNode.hasFocus) {
++        return _commentRow(body, readOnly: readOnly);
++      }
++    }
++
+     return DecoratedBox(
+       decoration: BoxDecoration(
+         color: markdownTheme.codeBlockBackground,
+@@ -3616,24 +3778,7 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
+                   ? SelectableText(_source, style: textStyle)
+                   : Material(
+                       color: Colors.transparent,
+-                      child: TextSelectionTheme(
+-                        data: _embeddedTextSelectionTheme(context, editorTheme),
+-                        child: TextField(
+-                          controller: _controller,
+-                          focusNode: _focusNode,
+-                          minLines: _lineCount,
+-                          maxLines: null,
+-                          keyboardType: TextInputType.multiline,
+-                          textInputAction: TextInputAction.newline,
+-                          style: textStyle,
+-                          cursorColor: _effectiveCursorColor(
+-                            context,
+-                            editorTheme,
+-                          ),
+-                          decoration: _embeddedTextFieldDecoration(),
+-                          onChanged: _handleChanged,
+-                        ),
+-                      ),
++                      child: _sourceField(textStyle),
+                     ),
+             ),
+             Positioned(
+diff --git a/packages/block_editor/lib/src/rendering/rich_text_renderer.dart b/packages/block_editor/lib/src/rendering/rich_text_renderer.dart
+index 9e7ae41..82b167b 100644
+--- a/packages/block_editor/lib/src/rendering/rich_text_renderer.dart
++++ b/packages/block_editor/lib/src/rendering/rich_text_renderer.dart
+@@ -2,6 +2,7 @@ library;
+ 
+ import 'package:flutter/gestures.dart';
+ import 'package:flutter/material.dart';
++import 'package:flutter/rendering.dart' show RenderParagraph, RenderProxyBox;
+ import 'package:block_editor/block_editor.dart';
+ import 'editor_span_builder.dart';
+ import 'composition_scope.dart';
+@@ -27,11 +28,13 @@ class _CachedSpans {
+     required this.baseStyle,
+     required this.markdownTheme,
+     required this.spans,
++    required this.codeRanges,
+   });
+ 
+   final TextStyle baseStyle;
+   final MarkdownDocumentThemeData markdownTheme;
+   final List<TextSpan> spans;
++  final List<TextSelection> codeRanges;
+ }
+ 
+ /// Converts a [TextDelta] into an inline-styled `Text.rich` widget.
+@@ -153,14 +156,14 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+     );
+     final textDirection = Directionality.of(context);
+     final textScaler = MediaQuery.textScalerOf(context);
+-    final spans = _buildSpans(
++    final runs = _buildSpans(
+       variables,
+       editorTheme,
+       markdownTheme,
+       effectiveBase,
+     );
+-    final textSpan = TextSpan(style: effectiveBase, children: spans);
+-    final textWidget = Text.rich(
++    final textSpan = TextSpan(style: effectiveBase, children: runs.spans);
++    Widget textWidget = Text.rich(
+       textSpan,
+       textAlign: widget.textAlign,
+       textDirection: textDirection,
+@@ -169,6 +172,14 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+       textHeightBehavior: blockEditorTextHeightBehavior,
+     );
+ 
++    if (runs.codeRanges.isNotEmpty) {
++      textWidget = _InlineCodeBackground(
++        ranges: runs.codeRanges,
++        color: widget.inlineCodeColor ?? markdownTheme.inlineCodeBackground,
++        child: textWidget,
++      );
++    }
++
+     final sel = widget.selection;
+     final isCursorBlock =
+         sel is CollapsedSelection &&
+@@ -235,14 +246,16 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+       widget.composingRange ??
+       CompositionScope.rangeOf(context, widget.blockId);
+ 
+-  List<TextSpan> _buildSpans(
++  _CachedSpans _buildSpans(
+     Map<String, String> variables,
+     BlockEditorThemeData editorTheme,
+     MarkdownDocumentThemeData markdownTheme,
+     TextStyle baseStyle,
+   ) {
+     final spans = <TextSpan>[];
++    List<TextSelection>? codeRanges;
+     var offset = 0;
++    var extraVisualUnits = 0;
+ 
+     final selRange = _resolvedSelectionRange();
+ 
+@@ -258,7 +271,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+       if (cached != null &&
+           cached.baseStyle == baseStyle &&
+           identical(cached.markdownTheme, markdownTheme)) {
+-        return cached.spans;
++        return cached;
+       }
+     }
+     final scopeSelection = BlockEditorScope.maybeOf(context)?.selectionColor;
+@@ -269,6 +282,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+     for (final op in widget.delta.ops) {
+       if (op is VariableOp) {
+         final resolved = variables[op.variableName] ?? '{{${op.variableName}}}';
++        extraVisualUnits += resolved.length - 1;
+         final opStart = offset;
+         final opEnd = offset + 1;
+         final highlight =
+@@ -288,6 +302,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+         continue;
+       }
+       if (op is TagOp) {
++        extraVisualUnits += op.tag.length; // "#tag" replaces one model unit.
+         final opStart = offset;
+         final opEnd = offset + 1;
+         final highlight =
+@@ -313,6 +328,21 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+       final length = op.text.length;
+       final opStart = offset;
+       final opEnd = offset + length;
++      if (markdownTheme.fileLayout && op.attributes.inlineCode == true) {
++        // Selection and IME split spans inside a run. Keep one background
++        // across those splits and use expanded variable/tag offsets.
++        final ranges = codeRanges ??= [];
++        var start = opStart + extraVisualUnits;
++        if (ranges.isNotEmpty && ranges.last.end == start) {
++          start = ranges.removeLast().start;
++        }
++        ranges.add(
++          TextSelection(
++            baseOffset: start,
++            extentOffset: opEnd + extraVisualUnits,
++          ),
++        );
++      }
+       if (_preedit != null && _overlaps(opStart, opEnd, _preedit!)) {
+         spans.addAll(
+           _buildSpansWithComposing(
+@@ -346,14 +376,14 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+       }
+       offset = opEnd;
+     }
+-    if (cacheable) {
+-      _spanCacheByDelta[widget.delta] = _CachedSpans(
+-        baseStyle: baseStyle,
+-        markdownTheme: markdownTheme,
+-        spans: spans,
+-      );
+-    }
+-    return spans;
++    final runs = _CachedSpans(
++      baseStyle: baseStyle,
++      markdownTheme: markdownTheme,
++      spans: spans,
++      codeRanges: codeRanges ?? const [],
++    );
++    if (cacheable) _spanCacheByDelta[widget.delta] = runs;
++    return runs;
+   }
+ 
+   (int, int)? _resolvedSelectionRange() {
+@@ -678,6 +708,7 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+   ) {
+     final isCode = attrs.inlineCode ?? false;
+     if (isCode) {
++      if (markdownTheme.fileLayout) return null;
+       return widget.inlineCodeColor ?? markdownTheme.inlineCodeBackground;
+     }
+     if (attrs.highlight == true) return markdownTheme.highlightBackground;
+@@ -693,6 +724,70 @@ class _RichTextRendererState extends State<RichTextRenderer> {
+   }
+ }
+ 
++// Use the laid-out paragraph for each wrapped fragment. Keeping the source
++// as plain spans preserves selection offsets, wrapping, copy and caret metrics.
++class _InlineCodeBackground extends SingleChildRenderObjectWidget {
++  const _InlineCodeBackground({
++    required this.ranges,
++    required this.color,
++    required super.child,
++  });
++
++  final List<TextSelection> ranges;
++  final Color color;
++
++  @override
++  _RenderInlineCodeBackground createRenderObject(BuildContext context) =>
++      _RenderInlineCodeBackground(ranges, color);
++
++  @override
++  void updateRenderObject(
++    BuildContext context,
++    _RenderInlineCodeBackground renderObject,
++  ) {
++    renderObject.update(ranges, color);
++  }
++}
++
++class _RenderInlineCodeBackground extends RenderProxyBox {
++  _RenderInlineCodeBackground(this._ranges, this._color);
++  List<TextSelection> _ranges;
++  Color _color;
++
++  void update(List<TextSelection> ranges, Color color) {
++    if (identical(ranges, _ranges) && color == _color) return;
++    _ranges = ranges;
++    _color = color;
++    markNeedsPaint();
++  }
++
++  @override
++  void paint(PaintingContext context, Offset offset) {
++    // Text.rich can wrap its paragraph in semantics proxies.
++    RenderBox? paragraph = child;
++    while (paragraph is RenderProxyBox) {
++      paragraph = paragraph.child;
++    }
++    if (paragraph is RenderParagraph) {
++      final paint = Paint()..color = _color;
++      for (final range in _ranges) {
++        for (final box in paragraph.getBoxesForSelection(range)) {
++          final rect = box.toRect();
++          if (rect.isEmpty) continue;
++          context.canvas.drawRRect(
++            RRect.fromRectAndRadius(
++              rect.shift(offset).inflate(1),
++              const Radius.circular(3),
++            ),
++            paint,
++          );
++        }
++      }
++    }
++    super.paint(context, offset);
++  }
++}
++
+ /// Line height for the caret from the block's base [style].
+ double _caretHeightForStyle(
+   TextStyle style, {
+diff --git a/packages/block_editor/lib/src/theme/markdown_document_theme.dart b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
+index b356740..a317a79 100644
+--- a/packages/block_editor/lib/src/theme/markdown_document_theme.dart
++++ b/packages/block_editor/lib/src/theme/markdown_document_theme.dart
+@@ -436,7 +436,7 @@ final class MarkdownDocumentThemeData {
+       height: 1.5,
+       letterSpacing: 0,
+       color: body.color,
+-      backgroundColor: tone(0.075),
++      backgroundColor: tone(0.055),
+     );
+     // A theme's primary button fill can be too dark for inline text.
+     // Preserve its hue and move toward the document foreground only as needed.
+diff --git a/packages/block_editor/test/rendering/file_comments_test.dart b/packages/block_editor/test/rendering/file_comments_test.dart
+new file mode 100644
+index 0000000..b203c0d
+--- /dev/null
++++ b/packages/block_editor/test/rendering/file_comments_test.dart
+@@ -0,0 +1,167 @@
++import 'package:block_editor/block_editor.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++Future<BlockController> open(
++  WidgetTester t,
++  String source, {
++  bool readOnly = false,
++  bool file = true,
++  double width = 650,
++  double scale = 1,
++}) async {
++  final controller = BlockController(
++    document: BlockMarkdownCodec.decode(source),
++  );
++  addTearDown(controller.dispose);
++  await t.pumpWidget(
++    MaterialApp(
++      home: Scaffold(
++        body: Builder(
++          builder: (context) {
++            final editor = BlockEditorWidget(
++              controller: controller,
++              readOnly: readOnly,
++            );
++            return MediaQuery(
++              data: MediaQuery.of(
++                context,
++              ).copyWith(textScaler: TextScaler.linear(scale)),
++              child: SizedBox(
++                width: width,
++                child: file
++                    ? MarkdownDocumentTheme(
++                        data: MarkdownDocumentThemeData.file(
++                          context,
++                          density: MarkdownDocumentDensity.compact,
++                        ),
++                        child: editor,
++                      )
++                    : editor,
++              ),
++            );
++          },
++        ),
++      ),
++    ),
++  );
++  await t.pump();
++  return controller;
++}
++
++void main() {
++  const start = '<!-- SPECKIT START -->';
++  const end = '<!-- SPECKIT END -->';
++  final markers = find.byType(RawMarkdownWidget);
++  final field = find.descendant(of: markers, matching: find.byType(TextField));
++  testWidgets('file comments keep the source without a code card', (t) async {
++    final controller = await open(t, '$start\nRead the plan.\n$end');
++    expect(markers, findsNWidgets(2));
++    expect(find.text('markdown'), findsNothing);
++    expect(field, findsNothing);
++    expect(find.text('SPECKIT START'), findsOneWidget);
++    expect(find.text('SPECKIT END'), findsOneWidget);
++    expect(t.getSize(markers.first).height, inInclusiveRange(28, 32));
++    expect(controller.document.blocks.first.delta!.plainText, start);
++    expect(controller.document.blocks.last.delta!.plainText, end);
++  });
++  testWidgets('open, edit, escape, undo and redo keep delimiters and spaces', (
++    t,
++  ) async {
++    const original = '  <!--   SPECKIT START   -->  ';
++    final controller = await open(t, original);
++    final height = t.getSize(markers).height;
++    await t.tap(find.text('SPECKIT START'));
++    await t.pumpAndSettle();
++    final input = t.widget<TextField>(field);
++    expect(input.focusNode!.hasFocus, isTrue);
++    expect(input.controller!.text, original);
++    expect(
++      input.style!.fontFeatures,
++      contains(const FontFeature.disable('calt')),
++    );
++    expect(input.minLines, 1);
++    expect(t.getSize(markers).height, height);
++    const changed = '  <!--   Changed   -->  ';
++    await t.enterText(field, changed);
++    await t.pump();
++    await t.sendKeyEvent(LogicalKeyboardKey.escape);
++    await t.pumpAndSettle();
++    expect(find.text('Changed'), findsOneWidget);
++    expect(controller.document.blocks.first.delta!.plainText, changed);
++    controller.undo();
++    await t.pumpAndSettle();
++    expect(controller.document.blocks.first.delta!.plainText, original);
++    expect(find.text('SPECKIT START'), findsOneWidget);
++    controller.redo();
++    await t.pumpAndSettle();
++    expect(find.text('Changed'), findsOneWidget);
++  });
++  testWidgets('keyboard opens literal source, incomplete edits stay visible', (
++    t,
++  ) async {
++    await open(t, start);
++    Focus.of(t.element(find.text('SPECKIT START'))).requestFocus();
++    await t.pump();
++    await t.sendKeyEvent(LogicalKeyboardKey.enter);
++    await t.pumpAndSettle();
++    expect(field, findsOneWidget);
++    await t.enterText(field, '<!-- unfinished');
++    await t.pump();
++    expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
++    await t.sendKeyEvent(LogicalKeyboardKey.escape);
++    await t.pumpAndSettle();
++    expect(t.widget<TextField>(field).controller!.text, '<!-- unfinished');
++  });
++  testWidgets('finishing a raw comment keeps focus until blur', (t) async {
++    await open(t, '<!-- unfinished');
++    await t.enterText(field, start);
++    await t.pumpAndSettle();
++    expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
++    await t.enterText(field, '<!---->');
++    await t.pump();
++    t.widget<TextField>(field).focusNode!.unfocus();
++    await t.pumpAndSettle();
++    expect(find.text('Empty comment'), findsOneWidget);
++    await t.tap(find.text('Empty comment'));
++    await t.pumpAndSettle();
++    expect(t.widget<TextField>(field).controller!.text, '<!---->');
++  });
++  testWidgets(
++    'read-only comments wrap at large scale without entering edit mode',
++    (t) async {
++      const comment = 'A long comment with a second line\nand a closing marker';
++      await open(
++        t,
++        '<!-- $comment -->',
++        readOnly: true,
++        width: 280,
++        scale: 1.5,
++      );
++      expect(find.text(comment), findsOneWidget);
++      expect(t.getSize(markers).height, greaterThan(40));
++      await t.tap(markers, warnIfMissed: false);
++      await t.pump();
++      expect(field, findsNothing);
++      expect(t.takeException(), isNull);
++    },
++  );
++  for (final source in [
++    '<!-- unfinished',
++    '<!-- a --> after',
++    '<!-- a --> <!-- b -->',
++    '<div>test</div>',
++  ]) {
++    testWidgets('keep the full raw editor for $source', (t) async {
++      await open(t, source);
++      expect(t.widget<TextField>(field).controller!.text, source);
++      expect(find.text('markdown'), findsOneWidget);
++    });
++  }
++  testWidgets('embedded editors retain the raw editor', (t) async {
++    await open(t, start, file: false);
++    expect(t.widget<TextField>(field).controller!.text, start);
++    expect(find.text('markdown'), findsOneWidget);
++  });
++}
+diff --git a/packages/block_editor/test/rendering/rich_text_renderer_test.dart b/packages/block_editor/test/rendering/rich_text_renderer_test.dart
+index 6e622ad..608c59a 100644
+--- a/packages/block_editor/test/rendering/rich_text_renderer_test.dart
++++ b/packages/block_editor/test/rendering/rich_text_renderer_test.dart
+@@ -1,5 +1,6 @@
+ import 'package:block_editor/block_editor.dart';
+ import 'package:flutter/gestures.dart';
++import 'package:flutter/rendering.dart' show RenderParagraph;
+ import 'package:flutter/widgets.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ 
+@@ -53,6 +54,63 @@ void main() {
+   });
+ 
+   group('RichTextRenderer — inline attributes', () {
++    testWidgets('inline code follows wrapped glyphs after variables and tags', (
++      t,
++    ) async {
++      const prefix = '{{name}}#tag ';
++      const code = 'feature/markdown/with-a-long-name';
++      const fill = Color(0x1a808080);
++      final delta = TextDelta(const [
++        VariableOp('name'),
++        TagOp('tag'),
++        TextOp(' '),
++        TextOp(code, attributes: InlineAttributes(inlineCode: true)),
++      ]);
++      await t.pumpWidget(
++        wrap(
++          Align(
++            alignment: Alignment.topLeft,
++            child: SizedBox(
++              width: 140,
++              child: Builder(
++                builder: (context) => MarkdownDocumentTheme(
++                  data: MarkdownDocumentThemeData.file(
++                    context,
++                    density: MarkdownDocumentDensity.compact,
++                  ),
++                  child: RichTextRenderer(
++                    delta: delta,
++                    blockId: 'b1',
++                    inlineCodeColor: fill,
++                  ),
++                ),
++              ),
++            ),
++          ),
++        ),
++      );
++      final paragraph = t.renderObject<RenderParagraph>(find.byType(RichText));
++      expect(paragraph.text.toPlainText(), prefix + code);
++      final fragments = paragraph.getBoxesForSelection(
++        const TextSelection(
++          baseOffset: prefix.length,
++          extentOffset: prefix.length + code.length,
++        ),
++      );
++      expect(fragments.length, greaterThan(1));
++      final pattern = paints;
++      for (final box in fragments) {
++        pattern.rrect(
++          color: fill,
++          rrect: RRect.fromRectAndRadius(
++            box.toRect().inflate(1),
++            const Radius.circular(3),
++          ),
++        );
++      }
++      expect(find.byType(RichTextRenderer), pattern);
++    });
++
+     testWidgets('bold op produces bold TextSpan', (tester) async {
+       final delta = TextDelta.fromPlainText(
+         'bold text',
+diff --git a/plan.md b/plan.md
+index d248f5e..4ca2d8d 100644
+--- a/plan.md
++++ b/plan.md
+@@ -1,5 +1,7 @@
+ # VT-114 Markdown file typography
+ 
++- [x] Show standalone HTML comments in compact rows, preserve source editing and verify inline code backgrounds after wrapping.
++
+ - [x] Match the file toolbar and action menu to Markdown persistence. Verify selection popups, both color resets, heading identity and narrow or short panes.
+ - [x] Check code, diagram, math, table, outline, disclosure, callout and reference presentation against the native app.
+ 

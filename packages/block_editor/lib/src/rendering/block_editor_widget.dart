@@ -1397,10 +1397,14 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       if (!mounted || _embeddedInputFocusDepth > 0) return;
       // Escape (and other unfocus paths) from table/code fields should return
       // keyboard ownership to the root block editor, not leave focus nowhere.
-      if (!_focusNode.hasFocus) {
-        _focusNode.requestFocus();
+      // A click may already have transferred keyboard ownership to another
+      // pane, a search field or a dialog. Only reclaim an unowned focus scope.
+      final target = FocusManager.instance.primaryFocus;
+      if (target != null && target is! FocusScopeNode && target != _focusNode) {
+        return;
       }
-      if (_focusNode.hasFocus) _openIMEConnection();
+      if (!_focusNode.hasFocus) _focusNode.requestFocus();
+      if (_focusNode.hasPrimaryFocus) _openIMEConnection();
     });
   }
 
@@ -1732,6 +1736,41 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
     });
   }
 
+  // Give a folded source row a keyboard stop without inserting a paragraph.
+  bool _focusAdjacentSource(KeyEvent event) {
+    if (event is! KeyDownEvent || !_focusNode.hasPrimaryFocus) return false;
+    final down = event.logicalKey == LogicalKeyboardKey.arrowDown;
+    if (!down && event.logicalKey != LogicalKeyboardKey.arrowUp) return false;
+    final keys = HardwareKeyboard.instance;
+    if (keys.isShiftPressed ||
+        keys.isAltPressed ||
+        keys.isControlPressed ||
+        keys.isMetaPressed ||
+        !MarkdownDocumentThemeData.fromContext(context).fileLayout) {
+      return false;
+    }
+    final selection = widget.controller.selection;
+    if (selection is! CollapsedSelection) return false;
+    final blocks = widget.controller.document.blocks;
+    final index = blocks.indexWhere((b) => b.id == selection.point.blockId);
+    final next = index + (down ? 1 : -1);
+    if (index < 0 || next < 0 || next >= blocks.length) return false;
+    if (selection.point.offset !=
+        (down ? blocks[index].delta?.plainText.length : 0)) {
+      return false;
+    }
+    final target = blocks[next];
+    if (target.type != BlockTypes.rawMarkdown ||
+        !const {
+          'htmlComment',
+          'referenceDefinition',
+        }.contains(target.attributes['rawKind'])) {
+      return false;
+    }
+    widget.controller.requestBlockFocus(target.id);
+    return true;
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     // During pre-edit the platform owns Enter, Backspace and arrow keys.
     if (widget.readOnly || widget.controller.isComposing) {
@@ -1750,6 +1789,13 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
       }
     }
 
+    if (_focusAdjacentSource(event)) return KeyEventResult.handled;
+    if (!_focusNode.hasPrimaryFocus &&
+        event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      _focusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
     final clipboardResult = _handleClipboardShortcut(event);
     if (clipboardResult == KeyEventResult.handled) {
       return clipboardResult;
@@ -2523,18 +2569,24 @@ class _BlockEditorWidgetState extends State<BlockEditorWidget>
 
   int _resolveNumber(List<BlockNode> blocks, int index) {
     final currentIndent = _listIndentLevel(blocks[index]);
-    var count = 1;
+    var count = 0;
+    var first = blocks[index];
     for (var i = index - 1; i >= 0; i--) {
       final previousIndent = _listIndentLevel(blocks[i]);
       if (previousIndent > currentIndent) continue;
       if (previousIndent < currentIndent) break;
       if (blocks[i].type == BlockTypes.numberedList) {
         count++;
+        first = blocks[i];
       } else {
         break;
       }
     }
-    return count;
+    final marker = first.attributes['listMarker'] as String?;
+    return count +
+        (marker == null || marker.isEmpty
+            ? 1
+            : int.tryParse(marker.substring(0, marker.length - 1)) ?? 1);
   }
 
   int _listIndentLevel(BlockNode block) =>

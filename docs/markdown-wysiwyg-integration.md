@@ -1,11 +1,25 @@
 # Markdown WYSIWYG Integration Notes
 
+## File editing on 21 December 2026
+
+A table cell can hold pipes, backslashes, literal break tags, newlines and unfinished inline markup. Cell separators stay independent when editing adjacent values. Oversized rows expand the table. Tab and Shift-Tab reveal the current cell.
+
+Click a simple link definition or a standalone comment to edit its literal source. At the end of the preceding paragraph press Down, then Enter or Space. Escape folds it again. Incomplete definitions, titles and mixed markup keep their source field. A click into another pane transfers keyboard ownership.
+
+Numbered lists retain the source marker on edits. An indented continuation stays with its item. Inline code and fenced blocks choose a long enough backtick delimiter. Styled link labels retain their destination, including balanced parentheses.
+
 This document captures the current state of the `block_editor` work intended for CodeForge's Markdown editing mode. The target behavior is:
 
 - Markdown files can open as block-based WYSIWYG documents.
 - The source of truth can still round-trip back to Markdown.
 - The user can toggle between block editing and raw Markdown editing in the host editor.
 - The editor UI can be embedded into the same shadcn-aligned chrome used by the rest of the app.
+
+## 2026-12-21 · VT-114 file comments and inline code
+
+The file layout shows a single complete HTML comment as a muted row. Select it with the pointer or focus it and press Enter or Space to edit the literal source. Escape or moving focus away keeps the edit. The preview trims the label for display only. Incomplete comments, multiple comments in a block and additional source after the closing delimiter stay visible in the full raw editor. Read-only files show the label without an edit action.
+
+Inline code stays in the paragraph text. The renderer paints a soft rounded background under each wrapped fragment using the paragraph’s own selection boxes. It accounts for expanded variables and tags without adding characters to the document.
 
 ## 2026-12-18 · VT-114 slash commands
 

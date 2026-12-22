@@ -1,0 +1,2 @@
+# Blank lines in a unified diff carry a required one-character context prefix.
+.clankstamp/runs/*/patches/*.patch -whitespace

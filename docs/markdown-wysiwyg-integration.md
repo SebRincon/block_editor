@@ -1,5 +1,13 @@
 # Markdown WYSIWYG Integration Notes
 
+## File editing on 21 December 2026
+
+A table cell can hold pipes, backslashes, literal break tags, newlines and unfinished inline markup. Cell separators stay independent when editing adjacent values. Oversized rows expand the table. Tab and Shift-Tab reveal the current cell.
+
+Click a simple link definition or a standalone comment to edit its literal source. At the end of the preceding paragraph press Down, then Enter or Space. Escape folds it again. Incomplete definitions, titles and mixed markup keep their source field. A click into another pane transfers keyboard ownership.
+
+Numbered lists retain the source marker on edits. An indented continuation stays with its item. Inline code and fenced blocks choose a long enough backtick delimiter. Styled link labels retain their destination, including balanced parentheses.
+
 This document captures the current state of the `block_editor` work intended for CodeForge's Markdown editing mode. The target behavior is:
 
 - Markdown files can open as block-based WYSIWYG documents.

@@ -55,6 +55,32 @@ void main() {
   const end = '<!-- SPECKIT END -->';
   final markers = find.byType(RawMarkdownWidget);
   final field = find.descendant(of: markers, matching: find.byType(TextField));
+  for (final note in [start, '[guide]: docs/guide.md']) {
+    testWidgets('keyboard opens folded $note without changing source', (
+      t,
+    ) async {
+      final controller = await open(t, 'Before\n\n$note\n\nAfter');
+      final original = BlockMarkdownCodec.encode(controller.document);
+      expect(field, findsNothing);
+      expect(t.getSize(markers).height, inInclusiveRange(28, 32));
+      if (note != start) {
+        expect(find.text('guide → docs/guide.md'), findsOneWidget);
+      }
+      await t.tap(find.byType(RichTextRenderer).first);
+      await t.pump();
+      controller.collapseSelection(controller.document.blocks.first.id, 6);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(t.widget<TextField>(field).controller!.text, note);
+      expect(t.widget<TextField>(field).focusNode!.hasPrimaryFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(BlockMarkdownCodec.encode(controller.document), original);
+    });
+  }
   testWidgets('file comments keep the source without a code card', (t) async {
     final controller = await open(t, '$start\nRead the plan.\n$end');
     expect(markers, findsNWidgets(2));

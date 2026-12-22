@@ -3494,6 +3494,7 @@ class RawMarkdownWidget extends StatefulWidget {
     required this.delta,
     required this.onEvent,
     this.isHtmlComment = false,
+    this.isReferenceDefinition = false,
   });
 
   /// The id of the block this widget represents.
@@ -3501,6 +3502,9 @@ class RawMarkdownWidget extends StatefulWidget {
 
   /// The codec identified a standalone HTML comment in this source block.
   final bool isHtmlComment;
+
+  /// A Markdown reference target, such as `[guide]: docs/guide.md`.
+  final bool isReferenceDefinition;
 
   /// The raw Markdown source to preserve.
   final TextDelta delta;
@@ -3522,7 +3526,16 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   );
   ValueChanged<bool>? _embeddedInputFocusChanged;
   bool _reportedFocus = false;
-  bool _editingComment = false;
+  bool _editingSource = false;
+  bool get _foldable => widget.isHtmlComment || widget.isReferenceDefinition;
+  final _rowFocus = FocusNode();
+  StreamSubscription<String>? _requests;
+  static final _definition = RegExp(r'^\[([^\]\^\n]+)\]:[ \t]+(\S+)$');
+  String? get _label {
+    if (!widget.isReferenceDefinition) return _commentBody;
+    final m = _definition.firstMatch(_source.trim());
+    return m == null ? null : '${m[1]} → ${m[2]}';
+  }
 
   // The codec also preserves incomplete comments and lines with trailing
   // content. Only fold a single complete pair of delimiters. Recheck after
@@ -3538,11 +3551,13 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     return text.substring(4, text.length - 3).trim();
   }
 
-  void _openComment() {
-    setState(() => _editingComment = true);
+  void _openSource() {
+    setState(() => _editingSource = true);
     final close = _source.lastIndexOf('-->');
     _controller.selection = TextSelection.collapsed(
-      offset: _source.substring(0, close).trimRight().length,
+      offset: close < 0 || widget.isReferenceDefinition
+          ? _source.length
+          : _source.substring(0, close).trimRight().length,
     );
     _focusNode.requestFocus();
   }
@@ -3565,7 +3580,7 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     );
     _focusNode = FocusNode(
       onKeyEvent: (node, event) {
-        if (_editingComment &&
+        if (_editingSource &&
             event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape &&
             _controller.value.composing.isCollapsed) {
@@ -3589,6 +3604,18 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     final scope = BlockEditorScope.maybeOf(context);
     _embeddedInputFocusChanged = scope?.onEmbeddedInputFocusChanged;
     _documentEditing.bind(scope?.controller);
+    _requests?.cancel();
+    if (_foldable && scope?.readOnly != true) {
+      _requests = scope?.controller?.focusRequests.listen((id) {
+        if (!mounted || id != widget.blockId) return;
+        if (_rowFocus.context != null) {
+          _rowFocus.requestFocus();
+          unawaited(Scrollable.ensureVisible(context, alignment: 0.5));
+        } else if (_focusNode.context != null) {
+          _focusNode.requestFocus();
+        }
+      });
+    }
   }
 
   @override
@@ -3603,6 +3630,8 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     if (_reportedFocus) {
       _embeddedInputFocusChanged?.call(false);
     }
+    _requests?.cancel();
+    _rowFocus.dispose();
     _documentEditing.dispose();
     _focusNode.removeListener(_handleFocusChanged);
     _focusNode.dispose();
@@ -3614,8 +3643,8 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     final focused = _focusNode.hasFocus;
     if (_reportedFocus == focused) return;
     _reportedFocus = focused;
-    if (!focused && widget.isHtmlComment) {
-      setState(() => _editingComment = false);
+    if (!focused && _foldable) {
+      setState(() => _editingSource = false);
     }
     _embeddedInputFocusChanged?.call(focused);
   }
@@ -3661,7 +3690,7 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
   static const _commentPadding = 5.0;
   static const _commentLineHeight = 20.0;
 
-  Widget _commentRow(String body, {required bool readOnly}) {
+  Widget _sourceRow(String body, {required bool readOnly}) {
     final editorTheme = BlockEditorThemeData.fromContext(context);
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final style = markdownTheme.quoteStyle.copyWith(
@@ -3685,7 +3714,9 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
                   _commentLineHeight /
                   14,
               child: Icon(
-                Icons.chat_bubble_outline_rounded,
+                widget.isReferenceDefinition
+                    ? Icons.link
+                    : Icons.chat_bubble_outline_rounded,
                 size: 14,
                 color: style.color,
               ),
@@ -3701,7 +3732,9 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
       alignment: AlignmentDirectional.centerStart,
       child: Semantics(
         button: !readOnly,
-        label: readOnly ? 'HTML comment' : 'Edit HTML comment',
+        label: widget.isReferenceDefinition
+            ? (readOnly ? 'Link definition' : 'Edit link definition')
+            : (readOnly ? 'HTML comment' : 'Edit HTML comment'),
         child: readOnly
             ? row
             : Material(
@@ -3709,13 +3742,14 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
                 child: CallbackShortcuts(
                   bindings: {
                     const SingleActivator(LogicalKeyboardKey.enter):
-                        _openComment,
+                        _openSource,
                     const SingleActivator(LogicalKeyboardKey.space):
-                        _openComment,
+                        _openSource,
                   },
                   child: InkWell(
                     borderRadius: BorderRadius.circular(editorTheme.radiusSm),
-                    onTap: _openComment,
+                    focusNode: _rowFocus,
+                    onTap: _openSource,
                     hoverColor: editorTheme.foreground.withValues(alpha: 0.05),
                     focusColor: markdownTheme.linkColor.withValues(alpha: 0.14),
                     child: row,
@@ -3734,8 +3768,8 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
     final markdownTheme = MarkdownDocumentThemeData.fromContext(context);
     final textStyle = _sourceEditorTextStyle(context, markdownTheme);
 
-    if (widget.isHtmlComment && markdownTheme.fileLayout) {
-      if (_editingComment && !readOnly) {
+    if (_foldable && markdownTheme.fileLayout) {
+      if (_editingSource && !readOnly) {
         return Material(
           color: markdownTheme.codeBlockBackground,
           borderRadius: BorderRadius.circular(editorTheme.radiusSm),
@@ -3752,9 +3786,9 @@ class _RawMarkdownWidgetState extends State<RawMarkdownWidget> {
       }
       // Finishing an incomplete comment in the full source field must
       // not replace the field under the caret. Fold it on blur instead.
-      final body = _commentBody;
+      final body = _label;
       if (body != null && !_focusNode.hasFocus) {
-        return _commentRow(body, readOnly: readOnly);
+        return _sourceRow(body, readOnly: readOnly);
       }
     }
 
@@ -5575,6 +5609,23 @@ class _TableCellContentState extends State<_TableCellContent> {
       if (!mounted) return;
       if (!_focusNode.hasFocus) {
         _focusNode.requestFocus();
+      }
+      // EditableText reveals just the caret. Reveal the entire cell first
+      // so Tab and Shift+Tab also show the text the user is about to edit.
+      final box = context.findRenderObject();
+      final horizontal = Scrollable.maybeOf(context, axis: Axis.horizontal);
+      if (box is RenderBox && horizontal != null && box.hasSize) {
+        final position = horizontal.position;
+        if (box.size.width <= position.viewportDimension) {
+          position.ensureVisible(
+            box,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          );
+          position.ensureVisible(
+            box,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          );
+        }
       }
       _controller.selection = TextSelection.collapsed(
         offset: _offsetForPlacement(placement, preferredColumn),

@@ -198,7 +198,7 @@ private
       expect(report.normalizedRoundTripsExactly, isFalse);
       expect(report.hasWarnings, isFalse);
       expect(report.encodedMarkdown, markdown);
-      expect(report.normalizedMarkdown, '1. Keep original list number');
+      expect(report.normalizedMarkdown, '3. Keep original list number');
       expect(
         report.issues.last.kind,
         BlockMarkdownFidelityIssueKind.sourcePreserved,
@@ -307,7 +307,7 @@ but should render as one flowing paragraph when there is room.
 
       expect(BlockMarkdownCodec.encode(document), markdown);
       expect(BlockMarkdownCodec.encode(changed), '''
-1. Changed text
+3. Changed text
 
 | Model | License |
 |-------|---------|

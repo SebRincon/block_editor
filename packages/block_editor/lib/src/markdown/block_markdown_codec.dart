@@ -55,7 +55,7 @@ abstract final class BlockMarkdownCodec {
     r'^([ \t]*)[-*+]\s+\[([ xX])\]\s+(.*)$',
   );
   static final RegExp _bulletPattern = RegExp(r'^([ \t]*)[-*+]\s+(.*)$');
-  static final RegExp _numberedPattern = RegExp(r'^([ \t]*)\d+[.)]\s+(.*)$');
+  static final RegExp _numberedPattern = RegExp(r'^([ \t]*)(\d+[.)])\s+(.*)$');
   static final RegExp _dividerPattern = RegExp(r'^\s{0,3}(([-*_])\s*){3,}$');
   static final RegExp _imagePattern = RegExp(
     r'^!\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)\s*$',
@@ -244,12 +244,14 @@ abstract final class BlockMarkdownCodec {
         }
       }
 
-      if (trimmed.startsWith('```')) {
+      final opening = _fence.firstMatch(trimmed);
+      if (opening != null) {
         final start = index;
-        final language = trimmed.substring(3).trim();
+        final delimiter = opening[0]!;
+        final language = trimmed.substring(delimiter.length).trim();
         final code = <String>[];
         index++;
-        while (index < lines.length && !lines[index].trim().startsWith('```')) {
+        while (index < lines.length && !_closesFence(lines[index], delimiter)) {
           code.add(lines[index]);
           index++;
         }
@@ -315,11 +317,15 @@ abstract final class BlockMarkdownCodec {
         }
         final bodyStart = index;
         var depth = 1;
-        var inFence = false;
+        String? nestedFence;
         while (index < lines.length) {
           final current = lines[index];
-          if (current.trimLeft().startsWith('```')) inFence = !inFence;
-          if (!inFence) {
+          if (nestedFence == null) {
+            nestedFence = _fence.firstMatch(current.trimLeft())?[0];
+          } else if (_closesFence(current, nestedFence)) {
+            nestedFence = null;
+          }
+          if (nestedFence == null) {
             if (_detailsOpenPattern.hasMatch(current)) depth++;
             if (_detailsClosePattern.hasMatch(current) && --depth == 0) break;
           }
@@ -404,60 +410,42 @@ abstract final class BlockMarkdownCodec {
       }
 
       final todo = _todoPattern.firstMatch(line);
-      if (todo != null) {
-        final start = index;
-        addBlock(
-          BlockNode(
-            type: BlockTypes.todo,
-            attributes: {
-              'checked': todo.group(2)!.toLowerCase() == 'x',
-              if (_indentLevel(todo.group(1) ?? '') > 0)
-                'indent': _indentLevel(todo.group(1) ?? ''),
-            },
-            delta: _parseInline(todo.group(3) ?? ''),
-          ),
-          start,
-          start + 1,
-        );
-        index++;
-        continue;
-      }
-
       final bullet = _bulletPattern.firstMatch(line);
-      if (bullet != null) {
-        final start = index;
-        addBlock(
-          BlockNode(
-            type: BlockTypes.bulletList,
-            attributes: {
-              if (_indentLevel(bullet.group(1) ?? '') > 0)
-                'indent': _indentLevel(bullet.group(1) ?? ''),
-            },
-            delta: _parseInline(bullet.group(2) ?? ''),
-          ),
-          start,
-          start + 1,
-        );
-        index++;
-        continue;
-      }
-
       final numbered = _numberedPattern.firstMatch(line);
-      if (numbered != null) {
-        final start = index;
+      final item = todo ?? bullet ?? numbered;
+      if (item != null) {
+        final start = index++;
+        final indent = _indentLevel(item[1] ?? '');
+        final itemLines = [item[item.groupCount] ?? ''];
+        // Leave new blocks, including sublists and paragraphs after blank
+        // lines, independent of an indented continuation.
+        while (index < lines.length) {
+          final next = lines[index];
+          final padding = next.length - next.trimLeft().length;
+          if (padding == 0 ||
+              _indentLevel(next.substring(0, padding)) <= indent ||
+              _startsBlock(next)) {
+            break;
+          }
+          itemLines.add(lines[index++]);
+        }
         addBlock(
           BlockNode(
-            type: BlockTypes.numberedList,
+            type: todo != null
+                ? BlockTypes.todo
+                : numbered != null
+                ? BlockTypes.numberedList
+                : BlockTypes.bulletList,
             attributes: {
-              if (_indentLevel(numbered.group(1) ?? '') > 0)
-                'indent': _indentLevel(numbered.group(1) ?? ''),
+              if (todo != null) 'checked': todo[2]!.toLowerCase() == 'x',
+              if (numbered != null) 'listMarker': numbered[2],
+              if (indent > 0) 'indent': indent,
             },
-            delta: _parseInline(numbered.group(2) ?? ''),
+            delta: _parseInline(_normalizeParagraphText(itemLines)),
           ),
           start,
-          start + 1,
+          index,
         );
-        index++;
         continue;
       }
 
@@ -806,7 +794,7 @@ abstract final class BlockMarkdownCodec {
   static bool _startsBlock(String line) {
     final trimmed = line.trim();
     if (trimmed.isEmpty) return true;
-    return trimmed.startsWith('```') ||
+    return _fence.hasMatch(trimmed) ||
         _startsRawMarkdownBlock(line) ||
         trimmed.startsWith('>') ||
         _headingPattern.hasMatch(line) ||
@@ -861,7 +849,13 @@ abstract final class BlockMarkdownCodec {
   }
 
   static String? _encodeBlock(BlockNode block, {BlockDocument? document}) {
-    final text = block.delta == null ? '' : _encodeDelta(block.delta!);
+    var text = block.delta == null ? '' : _encodeDelta(block.delta!);
+    if (text.contains('\n') &&
+        (block.type == BlockTypes.todo ||
+            block.type == BlockTypes.numberedList ||
+            block.type == BlockTypes.bulletList)) {
+      text = text.replaceAll('\n', '\\\n${_listIndent(block)}  ');
+    }
     return switch (block.type) {
       // Inner newlines are hard breaks; bare `\n` would decode as a
       // soft-wrap continuation and join with a space.
@@ -873,7 +867,8 @@ abstract final class BlockMarkdownCodec {
       BlockTypes.heading5 => '##### $text',
       BlockTypes.heading6 => '###### $text',
       BlockTypes.bulletList => '${_listIndent(block)}- $text',
-      BlockTypes.numberedList => '${_listIndent(block)}1. $text',
+      BlockTypes.numberedList =>
+        '${_listIndent(block)}${block.attributes["listMarker"] ?? "1."} $text',
       BlockTypes.todo =>
         '${_listIndent(block)}- [${block.attributes['checked'] == true ? 'x' : ' '}] $text',
       BlockTypes.quote =>
@@ -920,7 +915,10 @@ abstract final class BlockMarkdownCodec {
     return buffer.toString();
   }
 
-  static final _literalMarker = RegExp(r'[\\*\x60\[{#]|~(?=~)|=(?==)');
+  static final _literalMarker = RegExp(
+    r'[\\*\x60\[{#]|~(?=~)|=(?==)|(?<![\p{L}\p{N}])_(?=[^\n]*_)',
+    unicode: true,
+  );
   static final _escapable = RegExp(r'[!-/:-@\[-\x60{-~]');
 
   static String _encodeTextOp(TextOp op) {
@@ -940,11 +938,18 @@ abstract final class BlockMarkdownCodec {
       final alias = text == target || text.isEmpty ? '' : '|$text';
       return '${attrs.embed == true ? '!' : ''}[[$target$alias]]';
     }
-    if (attrs.link != null && attrs.link!.isNotEmpty) {
-      text = '[$text](${attrs.link})';
-    }
     if (attrs.inlineCode == true) {
-      text = '`$text`';
+      final fence = _delimiterFor(text, 1);
+      final pad =
+          text.startsWith('`') ||
+          text.endsWith('`') ||
+          (text.startsWith(' ') &&
+              text.endsWith(' ') &&
+              text.trim().isNotEmpty);
+      text = pad ? '$fence $text $fence' : '$fence$text$fence';
+    } else {
+      text = text.replaceAllMapped(_literalMarker, (m) => '\\${m[0]}');
+      if (attrs.link != null) text = text.replaceAll(']', r'\]');
     }
     if (attrs.bold == true && attrs.italic == true) {
       text = '***$text***';
@@ -960,7 +965,31 @@ abstract final class BlockMarkdownCodec {
       text = '==$text==';
     }
 
+    // Keep the link outside the code span so the destination remains active.
+    if (attrs.link != null) text = '[$text](${attrs.link})';
     return text;
+  }
+
+  static final _fence = RegExp(r'^(?:`{3,}|~{3,})');
+  static final _backticks = RegExp(r'`+');
+
+  static bool _closesFence(String line, String delimiter) {
+    final text = line.trim();
+    return text.startsWith(delimiter) &&
+        text.codeUnits.every((unit) => unit == delimiter.codeUnitAt(0));
+  }
+
+  static String _delimiterFor(String text, int minimum) {
+    var size = minimum;
+    for (final run in _backticks.allMatches(text)) {
+      if (run.end - run.start >= size) size = run.end - run.start + 1;
+    }
+    return '`' * size;
+  }
+
+  static String _fenced(String text, String language) {
+    final fence = _delimiterFor(text, 3);
+    return '$fence$language\n$text\n$fence';
   }
 
   static String _encodeCodeBlock(BlockNode block) {
@@ -969,7 +998,7 @@ abstract final class BlockMarkdownCodec {
     if (block.attributes['frontmatter'] == true) {
       return '---\n$text\n---';
     }
-    return '```$language\n$text\n```';
+    return _fenced(text, language);
   }
 
   static String _encodeMathBlock(BlockNode block) {
@@ -1037,7 +1066,7 @@ abstract final class BlockMarkdownCodec {
 
   static String _encodeMermaidBlock(BlockNode block) {
     final text = block.delta?.plainText ?? '';
-    return '```mermaid\n$text\n```';
+    return _fenced(text, 'mermaid');
   }
 
   static String _encodeImageBlock(BlockNode block) {
@@ -1119,7 +1148,10 @@ abstract final class BlockMarkdownCodec {
   /// Parses inline Markdown supported by the block editor into a [TextDelta].
   static TextDelta parseInline(String input) => _parseInline(input);
 
-  static TextDelta _parseInline(String input) {
+  static TextDelta _parseInline(String input, [int depth = 0]) {
+    // Bound recursion for malformed or deeply nested input.
+    if (depth >= 16) return TextDelta.fromPlainText(input);
+
     final ops = <DeltaOp>[];
     var index = 0;
 
@@ -1163,8 +1195,8 @@ abstract final class BlockMarkdownCodec {
 
       final link = _tryParseLink(input, index);
       if (link != null) {
-        ops.add(
-          TextOp(link.label, attributes: InlineAttributes(link: link.url)),
+        ops.addAll(
+          _styled(link.label, InlineAttributes(link: link.url), depth),
         );
         index = link.end;
         continue;
@@ -1177,9 +1209,9 @@ abstract final class BlockMarkdownCodec {
         continue;
       }
 
-      final formatted = _tryParseDelimited(input, index);
+      final formatted = _tryParseDelimited(input, index, depth);
       if (formatted != null) {
-        ops.add(formatted.op);
+        ops.addAll(formatted.ops);
         index = formatted.end;
         continue;
       }
@@ -1513,9 +1545,12 @@ abstract final class BlockMarkdownCodec {
     final rows = <List<String>>[];
     index += 2;
     while (index < lines.length && _isTableRow(lines[index])) {
-      rows.add(
-        _normalizeTableRow(_splitTableRow(lines[index]), headers.length),
-      );
+      final row = _splitTableRow(lines[index]);
+      // Do not throw away surplus source cells when a different row is edited.
+      while (headers.length < row.length) {
+        headers.add('');
+      }
+      rows.add(row);
       index++;
     }
     return (
@@ -1523,7 +1558,9 @@ abstract final class BlockMarkdownCodec {
         type: BlockTypes.table,
         attributes: {
           'headers': headers,
-          'rows': rows,
+          'rows': [
+            for (final row in rows) _normalizeTableRow(row, headers.length),
+          ],
           if (alignments.any((value) => value != null))
             'alignments': alignments,
         },
@@ -1589,84 +1626,80 @@ abstract final class BlockMarkdownCodec {
     }
     return _splitUnescapedPipes(trimmed)
         .map(
-          (cell) => cell.trim().replaceAll(
-            RegExp(r'<br\s*/?>', caseSensitive: false),
-            '\n',
-          ),
+          (cell) => cell
+              .trim()
+              .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+              .replaceAll('&#60;', '<')
+              .replaceAll('&#96;', '`')
+              .replaceAll('&#91;', '[')
+              .replaceAll('&#9;', '\t')
+              .replaceAll('&#32;', ' ')
+              .replaceAll('&#38;', '&'),
         )
         .toList();
   }
 
+  // A literal pipe is escaped on disk. A run of n backslashes immediately
+  // before it needs 2n+1 backslashes so the separator stays unambiguous.
+  static final _cellPipe = RegExp(r'\\*\|');
+  static final _cellEdgeSpace = RegExp(r'^[ \t]+|[ \t]+$');
+  static final _breakStart = RegExp(r'<(?=br\s*/?>)', caseSensitive: false);
+
+  static String _encodeCell(String value) => value
+      .replaceAll('&#', '&#38;#')
+      .replaceAll(_breakStart, '&#60;')
+      .replaceAllMapped(
+        _cellEdgeSpace,
+        (m) => m[0]!.replaceAll(' ', '&#32;').replaceAll('\t', '&#9;'),
+      )
+      .replaceAll('\n', '<br>')
+      .replaceAllMapped(_cellPipe, (m) => r'\' * (m[0]!.length * 2 - 1) + '|');
+
   static List<String> _splitUnescapedPipes(String input) {
     final cells = <String>[];
     final buffer = StringBuffer();
-    var escaping = false;
-    var inlineCode = false;
-    var wikiLinkDepth = 0;
-    var linkLabelDepth = 0;
-
+    var protectedUntil = 0;
+    var start = 0;
     for (var i = 0; i < input.length; i++) {
       final char = input[i];
-      if (escaping) {
-        if (char == '|') {
-          buffer.write('|');
+      // Only complete code spans and links can own an unescaped pipe.
+      // A half-typed '[' or '`' must not absorb the rest of the row.
+      if (i >= protectedUntil &&
+          (char == '`' || char == '[') &&
+          !_isEscapedAt(input, i)) {
+        if (char == '`') {
+          final end = _codeSpanEnd(input, i);
+          if (end != null) protectedUntil = end;
+          while (i + 1 < input.length && input[i + 1] == '`') {
+            i++;
+          }
+        } else if (input.startsWith('[[', i)) {
+          final close = input.indexOf(']]', i + 2);
+          if (close >= 0) protectedUntil = close + 2;
         } else {
-          buffer
-            ..write('\\')
-            ..write(char);
+          final link = _tryParseLink(input, i);
+          if (link != null) protectedUntil = link.end;
         }
-        escaping = false;
-        continue;
       }
-      if (char == '\\') {
-        escaping = true;
-        continue;
+      if (char != '|') continue;
+      var j = i;
+      while (j > start && input[j - 1] == r'\') {
+        j--;
       }
-      if (char == '`') {
-        inlineCode = !inlineCode;
-        buffer.write(char);
-        continue;
-      }
-
-      if (!inlineCode && input.startsWith('[[', i)) {
-        wikiLinkDepth++;
-        buffer.write('[[');
-        i++;
-        continue;
-      }
-      if (!inlineCode && wikiLinkDepth > 0 && input.startsWith(']]', i)) {
-        wikiLinkDepth--;
-        buffer.write(']]');
-        i++;
-        continue;
-      }
-
-      if (!inlineCode && wikiLinkDepth == 0 && char == '[') {
-        linkLabelDepth++;
-        buffer.write(char);
-        continue;
-      }
-      if (!inlineCode &&
-          wikiLinkDepth == 0 &&
-          linkLabelDepth > 0 &&
-          char == ']') {
-        linkLabelDepth--;
-        buffer.write(char);
-        continue;
-      }
-
-      if (char == '|' &&
-          !inlineCode &&
-          wikiLinkDepth == 0 &&
-          linkLabelDepth == 0) {
+      if ((i - j).isOdd) {
+        buffer
+          ..write(input.substring(start, j))
+          ..write(r'\' * ((i - j) ~/ 2))
+          ..write('|');
+        start = i + 1;
+      } else if (i >= protectedUntil) {
+        buffer.write(input.substring(start, i));
         cells.add(buffer.toString());
         buffer.clear();
-        continue;
+        start = i + 1;
       }
-      buffer.write(char);
     }
-    if (escaping) buffer.write('\\');
-    cells.add(buffer.toString());
+    cells.add((buffer..write(input.substring(start))).toString());
     return cells;
   }
 
@@ -1689,7 +1722,7 @@ abstract final class BlockMarkdownCodec {
 
   static List<String> _normalizeTableRow(List<String> row, int columns) {
     if (row.length == columns) return row;
-    if (row.length > columns) return row.sublist(0, columns);
+    if (row.length > columns) return row;
     return [...row, ...List.filled(columns - row.length, '')];
   }
 
@@ -1736,17 +1769,24 @@ abstract final class BlockMarkdownCodec {
   }
 
   static String _encodeTableRow(List<String> cells) {
-    final escaped = cells.map(
-      (cell) => cell.replaceAll('\n', '<br>').replaceAll('|', r'\|'),
-    );
-    return '| ${escaped.join(' | ')} |';
+    final row = cells.map(_encodeCell).join(' | ');
+    // Two unfinished spans in different cells can look like one complete
+    // span. Disambiguate only such rows, leaving normal markup readable.
+    if ((row.contains('`') || row.contains('[')) &&
+        _splitUnescapedPipes(row).length != cells.length) {
+      final literal = row.replaceAll('`', '&#96;').replaceAll('[', '&#91;');
+      return '| $literal |';
+    }
+    return '| $row |';
   }
 
   static _LinkToken? _tryParseLink(String input, int index) {
-    if (!input.startsWith('[', index)) return null;
-    final closeLabel = input.indexOf('](', index + 1);
-    if (closeLabel < 0) return null;
-    final closeUrl = input.indexOf(')', closeLabel + 2);
+    if (!input.startsWith('[', index) || input.indexOf('](', index + 1) < 0) {
+      return null;
+    }
+    final closeLabel = _balancedClose(input, index, '[', ']');
+    if (closeLabel < 0 || !input.startsWith('(', closeLabel + 1)) return null;
+    final closeUrl = _balancedClose(input, closeLabel + 1, '(', ')');
     if (closeUrl < 0) return null;
     return _LinkToken(
       label: input.substring(index + 1, closeLabel),
@@ -1823,68 +1863,136 @@ abstract final class BlockMarkdownCodec {
         codeUnit == 0x5F;
   }
 
-  static _FormattedToken? _tryParseDelimited(String input, int index) {
-    if (input.startsWith('***', index)) {
-      return _formatted(
-        input,
-        index,
-        '***',
-        const InlineAttributes(bold: true, italic: true),
-      );
+  static int _balancedClose(String text, int start, String open, String close) {
+    var depth = 1;
+    for (var i = start + 1; i < text.length; i++) {
+      if (text[i] == r'\') {
+        i++;
+        continue;
+      }
+      if (text[i] == open) depth++;
+      if (text[i] == close && --depth == 0) return i;
     }
-    if (input.startsWith('**', index)) {
-      return _formatted(input, index, '**', const InlineAttributes(bold: true));
-    }
-    if (input.startsWith('~~', index)) {
-      return _formatted(
-        input,
-        index,
-        '~~',
-        const InlineAttributes(strikethrough: true),
-      );
-    }
-    if (input.startsWith('==', index)) {
-      return _formatted(
-        input,
-        index,
-        '==',
-        const InlineAttributes(highlight: true),
-      );
-    }
-    if (input.startsWith('`', index)) {
-      return _formatted(
-        input,
-        index,
-        '`',
-        const InlineAttributes(inlineCode: true),
-      );
-    }
-    if (input.startsWith('*', index)) {
-      return _formatted(
-        input,
-        index,
-        '*',
-        const InlineAttributes(italic: true),
-      );
+    return -1;
+  }
+
+  static int? _codeSpanEnd(String input, int start) {
+    final opener = _backticks.matchAsPrefix(input, start)!;
+    final width = opener.end - start;
+    for (final run in _backticks.allMatches(input, opener.end)) {
+      if (run.end - run.start == width) return run.end;
     }
     return null;
   }
 
-  static _FormattedToken? _formatted(
+  static Iterable<DeltaOp> _styled(
+    String inner,
+    InlineAttributes style,
+    int depth,
+  ) {
+    final runs = _parseInline(inner, depth + 1);
+    if (runs.ops.any((op) => op is! TextOp)) {
+      return [TextOp(inner, attributes: style)];
+    }
+    return runs.ops.whereType<TextOp>().map((op) {
+      return TextOp(
+        op.text,
+        attributes: op.attributes.copyWith(
+          bold: style.bold,
+          italic: style.italic,
+          strikethrough: style.strikethrough,
+          highlight: style.highlight,
+          link: style.link,
+        ),
+      );
+    });
+  }
+
+  static const _styles = {
+    '***': InlineAttributes(bold: true, italic: true),
+    '**': InlineAttributes(bold: true),
+    '__': InlineAttributes(bold: true),
+    '~~': InlineAttributes(strikethrough: true),
+    '==': InlineAttributes(highlight: true),
+    '*': InlineAttributes(italic: true),
+    '_': InlineAttributes(italic: true),
+  };
+  static final _word = RegExp(r'[\p{L}\p{N}]', unicode: true);
+  static ({Iterable<DeltaOp> ops, int end})? _tryParseDelimited(
     String input,
     int index,
-    String delimiter,
-    InlineAttributes attributes,
+    int depth,
   ) {
-    final close = input.indexOf(delimiter, index + delimiter.length);
-    if (close <= index + delimiter.length) return null;
-    return _FormattedToken(
-      op: TextOp(
-        input.substring(index + delimiter.length, close),
-        attributes: attributes,
-      ),
-      end: close + delimiter.length,
-    );
+    if (input[index] == '`') {
+      final end = _codeSpanEnd(input, index);
+      final width = _backticks.matchAsPrefix(input, index)!.end - index;
+      if (end == null) {
+        return (
+          ops: [TextOp(input.substring(index, index + width))],
+          end: index + width,
+        );
+      }
+      var text = input.substring(index + width, end - width);
+      if (text.startsWith(' ') &&
+          text.endsWith(' ') &&
+          text.trim().isNotEmpty) {
+        text = text.substring(1, text.length - 1);
+      }
+      return (
+        ops: [
+          TextOp(text, attributes: const InlineAttributes(inlineCode: true)),
+        ],
+        end: end,
+      );
+    }
+    if (input[index] == '_' && index > 0 && _word.hasMatch(input[index - 1])) {
+      return null;
+    }
+    for (final entry in _styles.entries) {
+      final marker = entry.key;
+      if (!input.startsWith(marker, index)) continue;
+      final start = index + marker.length;
+      var close = -1;
+      for (var i = start; i < input.length; i++) {
+        if (input[i] == r'\') {
+          i++;
+          continue;
+        }
+        if (input[i] == '`') {
+          final end =
+              _codeSpanEnd(input, i) ?? _backticks.matchAsPrefix(input, i)!.end;
+          i = end - 1;
+          continue;
+        }
+        if (input[i] == '[') {
+          final link = _tryParseLink(input, i);
+          if (link != null) {
+            i = link.end - 1;
+            continue;
+          }
+        }
+        if (!input.startsWith(marker, i)) continue;
+        if (marker.startsWith('_') &&
+            i + marker.length < input.length &&
+            _word.hasMatch(input[i + marker.length])) {
+          continue;
+        }
+        close = i;
+        break;
+      }
+      if (close <= start) return null;
+      // In **bold *italic*** the first closing star belongs to the inner run.
+      if (marker.length == 2 &&
+          input.startsWith(marker + marker[0], close) &&
+          input.substring(start, close).contains(marker[0])) {
+        close++;
+      }
+      return (
+        ops: _styled(input.substring(start, close), entry.value, depth),
+        end: close + marker.length,
+      );
+    }
+    return null;
   }
 
   static int _nextInlineMarker(String input, int start) {
@@ -1902,6 +2010,7 @@ abstract final class BlockMarkdownCodec {
       '~~',
       '==',
       '`',
+      '_',
       '*',
     ]) {
       final found = input.indexOf(marker, start);

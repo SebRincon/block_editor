@@ -1,5 +1,19 @@
 # VT-114 checkpoints
 
+## 2026-12-21 · VT-385 · Markdown save and focus
+
+### Scope
+
+Keep split-pane typing in the active editor, keep tabbed cells visible and expose folded comments and simple link definitions to the keyboard. Preserve table contents and Markdown formatting after reopening.
+
+### Measured
+
+The first 22 codec cases reproduced 18 failures. Two unfinished markup delimiters in neighboring cells also merged values into one column. The writer now disambiguates those rows, keeps extra columns and distinguishes line breaks from a literal break tag.
+
+### Verification
+
+All 991 package tests passed and package analysis reported no issues. The host tested both directions between panes, forward and reverse Tab in a 240 px editor and balanced destinations in the source map. The 95-file replay kept unchanged files byte-identical and retained text, attributes and block types in 9,097 individual edits. Full reference-style links in prose remain literal.
+
 ## 2026-12-21 · File comments and inline code
 
 ### Scope

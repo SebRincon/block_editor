@@ -684,6 +684,7 @@ final class RawMarkdownBlock extends BlockPlugin {
     EditorSelection selection,
     void Function(BlockEvent) onEvent,
   ) => RawMarkdownWidget(
+    isReferenceDefinition: node.attributes['rawKind'] == 'referenceDefinition',
     isHtmlComment: node.attributes['rawKind'] == 'htmlComment',
     blockId: node.id,
     delta: node.delta ?? TextDelta.empty(),

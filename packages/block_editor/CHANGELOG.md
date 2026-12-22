@@ -9,6 +9,10 @@ This package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Unreleased — 2026-12-21
 
+- Preserve table values through repeated saves, including unfinished markup across adjacent cells. Reveal the active cell during keyboard navigation.
+- Keep the first keystroke in the selected pane after leaving a source field. Support keyboard editing of folded comments and link definitions.
+- Preserve list starts, indented continuations, styled links, inline backticks and nested fences.
+
 - Show standalone HTML comments as compact editable rows in Markdown files. Keep literal delimiters visible during editing and soften inline code backgrounds across line wraps.
 
 ## Unreleased — 2026-12-18
